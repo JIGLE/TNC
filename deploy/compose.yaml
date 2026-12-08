@@ -1,8 +1,10 @@
-# Paste into TrueNAS: Apps > Discover Apps > Install via YAML.
-# 1. Create a dataset, e.g. /mnt/POOL/apps/tnc
-# 2. Put config.json in it (start from config.example.json).
-# 3. Change the path below (and TZ if you are not in Copenhagen), then install.
-# To update: Apps > tnc > pull the new image (or Stop, then Start).
+# TrueNAS: Apps > Discover Apps > Install via YAML. Name the app: tnc
+#
+# 1. Replace PASTE_YOUR_WEBHOOK_URL_HERE below with your Discord webhook URL.
+# 2. Install. That's it: the app creates its own config and starts watching Dragonwilds.
+#
+# To change the webhook later, edit DISCORD_WEBHOOK_URL in the app settings.
+# To update the app: pull the new image (or Stop, then Start).
 services:
   tnc:
     image: ghcr.io/jigle/tnc:latest
@@ -10,5 +12,13 @@ services:
     restart: unless-stopped
     environment:
       TZ: Europe/Copenhagen
+      DISCORD_WEBHOOK_URL: "PASTE_YOUR_WEBHOOK_URL_HERE"
     volumes:
-      - /mnt/POOL/apps/tnc:/data
+      - tnc-data:/data
+
+volumes:
+  tnc-data:
+
+# Prefer to keep the config in a dataset you can edit from the TrueNAS file browser?
+# Replace the volume line above with, for example:  - /mnt/yourpool/apps/tnc:/data
+# and delete the "volumes:" block at the bottom.
