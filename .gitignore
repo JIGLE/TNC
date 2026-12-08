@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+# Real configs hold webhook URLs and tokens. Only the examples belong in git.
+config.json
+state.json
+!deploy/config.example.json
+!deploy/config.more-examples.json

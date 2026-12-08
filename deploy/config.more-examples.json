@@ -1,0 +1,14 @@
+{
+  "_comment": "Copy the pieces you want into config.json. Not a complete config.",
+
+  "channels": {
+    "telegram": { "type": "telegram", "bot_token": "123456:ABC...", "chat_id": "-1001234567890" },
+    "ntfy": { "type": "ntfy", "server": "https://ntfy.sh", "topic": "homelab-updates" },
+    "whatsapp-bridge": { "type": "webhook", "url": "http://YOUR-BRIDGE:PORT/send", "headers": { "Authorization": "Bearer ..." } }
+  },
+
+  "watches": [
+    { "name": "valheim-server", "source": "image", "image": "lloesche/valheim-server:latest", "channels": ["discord"] },
+    { "name": "restic", "source": "github", "repo": "restic/restic", "channels": ["ntfy"], "message": "{app} released {new} (was {old})." }
+  ]
+}

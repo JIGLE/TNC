@@ -1,0 +1,6 @@
+.git
+.github
+tests
+deploy
+config.json
+state.json
