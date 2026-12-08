@@ -12,6 +12,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -135,7 +136,72 @@ def send_webhook(ch, title, text):
     post_json(ch["url"], {"title": title, "text": text}, ch.get("headers"))
 
 
-CHANNELS = {"discord": send_discord, "telegram": send_telegram, "ntfy": send_ntfy, "webhook": send_webhook}
+def send_slack(ch, title, text):
+    post_json(ch["webhook_url"], {"text": "*%s*\n%s" % (title, text)})
+
+
+def send_email(ch, title, text):
+    import smtplib
+    import ssl
+    from email.message import EmailMessage
+
+    msg = EmailMessage()
+    msg["Subject"], msg["From"], msg["To"] = title, ch["from"], ch["to"]
+    msg.set_content(text)
+    host, port, security = ch["host"], int(ch.get("port") or 587), ch.get("security", "starttls")
+    ctx = ssl.create_default_context()
+    smtp = smtplib.SMTP_SSL(host, port, timeout=TIMEOUT, context=ctx) if security == "ssl" else smtplib.SMTP(host, port, timeout=TIMEOUT)
+    with smtp:
+        if security == "starttls":
+            smtp.starttls(context=ctx)
+        if ch.get("username"):
+            smtp.login(ch["username"], ch.get("password", ""))
+        smtp.send_message(msg)
+
+
+CHANNELS = {"discord": send_discord, "telegram": send_telegram, "ntfy": send_ntfy,
+            "slack": send_slack, "email": send_email, "webhook": send_webhook}
+
+
+def _f(key, label, required=False, secret=False, default=None, placeholder="", options=None, kind="text"):
+    return {"key": key, "label": label, "required": required, "secret": secret, "default": default,
+            "placeholder": placeholder, "options": options, "kind": kind}
+
+
+# What the UI shows and what validation requires. Secret fields are never sent back to the browser.
+CHANNEL_SCHEMA = {
+    "discord": {"label": "Discord", "fields": [
+        _f("webhook_url", "Webhook URL", True, True, placeholder="https://discord.com/api/webhooks/..."),
+        _f("username", "Bot name", default="Companion")]},
+    "telegram": {"label": "Telegram", "fields": [
+        _f("bot_token", "Bot token", True, True, placeholder="123456:ABC..."),
+        _f("chat_id", "Chat ID", True, placeholder="-1001234567890")]},
+    "ntfy": {"label": "ntfy", "fields": [
+        _f("server", "Server", default="https://ntfy.sh"),
+        _f("topic", "Topic", True, placeholder="homelab-updates"),
+        _f("token", "Access token (optional)", secret=True)]},
+    "slack": {"label": "Slack", "fields": [
+        _f("webhook_url", "Incoming webhook URL", True, True, placeholder="https://hooks.slack.com/services/...")]},
+    "email": {"label": "Email", "fields": [
+        _f("host", "SMTP server", True, placeholder="smtp.example.com"),
+        _f("port", "Port", default=587, kind="int"),
+        _f("security", "Security", default="starttls", options=["starttls", "ssl", "none"]),
+        _f("username", "Username (optional)"),
+        _f("password", "Password (optional)", secret=True),
+        _f("from", "From address", True, placeholder="nas@example.com"),
+        _f("to", "To address", True, placeholder="me@example.com")]},
+    "webhook": {"label": "Generic webhook", "fields": [
+        _f("url", "URL", True, True, placeholder="http://bridge.local:8080/send")]},
+}
+
+SOURCE_SCHEMA = {
+    "steam": {"label": "Steam build", "field": _f("app_id", "Steam app ID", True, placeholder="4019830", kind="int"),
+              "hint": "Public-branch build ID from Steam. Best for game servers: it is what the server actually downloads."},
+    "image": {"label": "Docker image", "field": _f("image", "Image and tag", True, placeholder="lloesche/valheim-server:latest"),
+              "hint": "Watches the image digest on Docker Hub or ghcr.io. Does not see patches a container downloads itself."},
+    "github": {"label": "GitHub release", "field": _f("repo", "Repository", True, placeholder="restic/restic"),
+               "hint": "Latest release tag of a GitHub repository."},
+}
 
 
 def notify(cfg, names, title, text):
@@ -160,38 +226,53 @@ def render(template, w, old, new):
     return (template.replace("{app}", w["name"]).replace("{old}", str(old)).replace("{new}", str(new)))
 
 
+def record(state, watch, kind, text, delivered):
+    """Keep the last 50 things that happened, newest first, for the UI."""
+    events = state.setdefault("_events", [])
+    events.insert(0, {"ts": int(time.time()), "watch": watch, "kind": kind, "text": text, "delivered": delivered})
+    del events[50:]
+
+
 def check(cfg, state):
-    default_tpl = cfg.get("message", "{app} was updated from {old} to {new}.")
+    default_tpl = cfg.get("message") or "{app} was updated from {old} to {new}."
     fail_after = int(cfg.get("alert_after_failures", 3))
     for w in cfg["watches"]:
         if not w.get("enabled", True):
             continue
         name = w["name"]
         st = state.setdefault(name, {"value": None, "failures": 0, "alerted": False})
+        st["last_check"] = int(time.time())
         try:
             value = SOURCES[w["source"]](w)
         except Exception as e:
             st["failures"] += 1
+            st["last_error"] = str(e)
             log("%s: check failed (%d): %s" % (name, st["failures"], e))
             if st["failures"] >= fail_after and not st["alerted"]:
                 st["alerted"] = True
-                notify(cfg, w["channels"], "%s: update check is failing" % name,
-                       "The %s check has failed %d times in a row: %s" % (w["source"], st["failures"], e))
+                text = "The %s check has failed %d times in a row: %s" % (w["source"], st["failures"], e)
+                sent = notify(cfg, w["channels"], "%s: update check is failing" % name, text)
+                record(state, name, "alert", text, sent)
             continue
+        st["last_error"] = None
         if st["alerted"]:
-            notify(cfg, w["channels"], "%s: update check recovered" % name, "The check works again.")
+            sent = notify(cfg, w["channels"], "%s: update check recovered" % name, "The check works again.")
+            record(state, name, "recovered", "The check works again.", sent)
         st["failures"], st["alerted"] = 0, False
         old = st["value"]
         if old is None:
             st["value"] = value
             log("%s: baseline %s" % (name, value))
+            record(state, name, "baseline", "Now watching, current: %s" % value, 0)
             if cfg.get("notify_on_first_run", False):
                 notify(cfg, w["channels"], "%s is being watched" % name, "Current: %s" % value)
         elif value != old:
             log("%s: %s -> %s" % (name, old, value))
-            sent = notify(cfg, w["channels"], "%s updated" % name, render(w.get("message", default_tpl), w, old, value))
+            sent = notify(cfg, w["channels"], "%s updated" % name, render(w.get("message") or default_tpl, w, old, value))
+            record(state, name, "update", "%s -> %s" % (old, value), sent)
             if sent or not w["channels"]:
                 st["value"] = value
+                st["last_change"] = {"ts": int(time.time()), "old": old, "new": value}
             else:
                 log("%s: no channel accepted the message, will retry next check" % name)
         else:
@@ -214,8 +295,8 @@ def save_state(state):
 
 
 PLACEHOLDER = "PASTE_YOUR_WEBHOOK_URL_HERE"
-CHANNEL_REQUIRED = {"discord": ["webhook_url"], "telegram": ["bot_token", "chat_id"], "ntfy": ["topic"], "webhook": ["url"]}
-SOURCE_REQUIRED = {"steam": ["app_id"], "image": ["image"], "github": ["repo"]}
+CHANNEL_REQUIRED = {t: [f["key"] for f in d["fields"] if f["required"]] for t, d in CHANNEL_SCHEMA.items()}
+SOURCE_REQUIRED = {t: [d["field"]["key"]] for t, d in SOURCE_SCHEMA.items()}
 
 
 def validate(cfg):
@@ -316,28 +397,77 @@ def wait_for_config(wait=True, sleep=time.sleep, retry_seconds=30):
         sleep(retry_seconds)
 
 
+def save_config(cfg):
+    os.makedirs(os.path.dirname(CONFIG_PATH) or ".", exist_ok=True)
+    tmp = CONFIG_PATH + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(cfg, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, CONFIG_PATH)  # atomic: the watcher never reads a half-written file
+
+
+class Runner(threading.Thread):
+    """Runs the checks in the background. A bad config pauses it and shows up in the UI."""
+
+    def __init__(self):
+        super().__init__(daemon=True, name="watcher")
+        self.wake = threading.Event()  # set to check right now (after a save, or "check now")
+        self.problems = []
+
+    def run(self):
+        if not os.path.exists(CONFIG_PATH):
+            try:
+                write_starter(CONFIG_PATH)
+                log("created a starter config at %s" % CONFIG_PATH)
+            except OSError as e:
+                log("could not create %s: %s" % (CONFIG_PATH, e))
+        while True:
+            interval = 30
+            try:
+                cfg, self.problems = read_config()
+                if self.problems:
+                    log("paused until the config is fixed:\n  " + "\n  ".join(self.problems))
+                else:
+                    state = load_json(STATE_PATH, {})
+                    check(cfg, state)
+                    save_state(state)
+                    interval = max(60, int(cfg.get("interval_minutes", 15)) * 60)
+            except Exception as e:  # never let the thread die
+                self.problems = ["internal error: %s" % e]
+                log("unexpected error: %s" % e)
+            self.wake.wait(interval)
+            self.wake.clear()
+
+
 def main():
     once = "--once" in sys.argv
     testing = "--test" in sys.argv
-    cfg = wait_for_config(wait=not (once or testing))
-    if testing:  # send one test message to every channel and exit
-        for name in cfg["channels"]:
-            notify(cfg, [name], "Companion test", "If you can read this, channel %r works." % name)
-        return
-    log("watching %d app(s) every %d min" % (len(cfg["watches"]), max(1, int(cfg.get("interval_minutes", 15)))))
-    while True:
-        new, problems = read_config()  # config edits apply without a restart
-        if problems:  # a bad edit must not stop the watcher: keep the last good config
-            log("ignoring config edit, keeping the previous config:\n  " + "\n  ".join(problems))
-        else:
-            cfg = new
-        interval = max(60, int(cfg.get("interval_minutes", 15)) * 60)
-        state = load_json(STATE_PATH, {})
-        check(cfg, state)
-        save_state(state)
-        if once:
+    if once or testing or os.environ.get("TNC_UI", "1") == "0":
+        cfg = wait_for_config(wait=not (once or testing))
+        if testing:  # send one test message to every channel and exit
+            for name in cfg["channels"]:
+                notify(cfg, [name], "Companion test", "If you can read this, channel %r works." % name)
             return
-        time.sleep(interval)
+        log("watching %d app(s)" % len(cfg["watches"]))
+        while True:
+            new, problems = read_config()  # config edits apply without a restart
+            if problems:  # a bad edit must not stop the watcher: keep the last good config
+                log("ignoring config edit, keeping the previous config:\n  " + "\n  ".join(problems))
+            else:
+                cfg = new
+            state = load_json(STATE_PATH, {})
+            check(cfg, state)
+            save_state(state)
+            if once:
+                return
+            time.sleep(max(60, int(cfg.get("interval_minutes", 15)) * 60))
+
+    from tnc import web  # imported here so the headless modes need nothing from it
+
+    runner = Runner()
+    runner.start()
+    web.serve(runner)
 
 
 if __name__ == "__main__":
