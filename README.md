@@ -8,7 +8,7 @@ Planned next: a web UI, more channels, and app icon repair. See the project plan
 ## Install on TrueNAS
 1. Create a dataset, e.g. `/mnt/POOL/apps/tnc`.
 2. Put a `config.json` in it, starting from [`deploy/config.example.json`](deploy/config.example.json). Add your Discord webhook URL.
-3. Apps > Discover Apps > Install via YAML. Paste [`deploy/compose.yaml`](deploy/compose.yaml), set the dataset path and timezone.
+3. Apps > Discover Apps > Install via YAML. Paste [`deploy/compose.yaml`](deploy/compose.yaml), set the dataset path. The timezone defaults to Europe/Copenhagen; change `TZ` in the compose file to use another.
 4. Open the app's logs. The first run prints `baseline <build>` and sends nothing. A changed build after that sends a message.
 
 To check a channel without waiting for an update, open a shell in the app and run `python -m tnc.watcher --test`.
