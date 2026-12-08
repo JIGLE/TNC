@@ -146,5 +146,87 @@ class WatcherTest(unittest.TestCase):
             self.assertEqual(os.listdir(d), ["state.json"])
 
 
+class FirstRunTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.dir.name, "sub", "config.json")
+        self.old = watcher.CONFIG_PATH, watcher.log, os.environ.get("DISCORD_WEBHOOK_URL")
+        watcher.CONFIG_PATH = self.path
+        watcher.log = lambda m: None
+        os.environ.pop("DISCORD_WEBHOOK_URL", None)
+
+    def tearDown(self):
+        watcher.CONFIG_PATH, watcher.log = self.old[0], self.old[1]
+        if self.old[2] is None:
+            os.environ.pop("DISCORD_WEBHOOK_URL", None)
+        else:
+            os.environ["DISCORD_WEBHOOK_URL"] = self.old[2]
+        self.dir.cleanup()
+
+    def test_missing_config_gets_a_starter_and_waits_for_a_real_webhook(self):
+        waits = []
+
+        def fix_it(seconds):  # the user edits the file while we wait
+            waits.append(seconds)
+            with open(self.path) as f:
+                cfg = json.load(f)
+            cfg["channels"]["discord"]["webhook_url"] = "https://example.com/hook"
+            with open(self.path, "w") as f:
+                json.dump(cfg, f)
+
+        cfg = watcher.wait_for_config(wait=True, sleep=fix_it, retry_seconds=7)
+        self.assertEqual(waits, [7])
+        self.assertEqual(cfg["channels"]["discord"]["webhook_url"], "https://example.com/hook")
+        self.assertEqual(cfg["watches"][0]["app_id"], 4019830)
+
+    def test_webhook_from_environment_makes_the_starter_ready_immediately(self):
+        os.environ["DISCORD_WEBHOOK_URL"] = "https://example.com/from-env"
+        cfg = watcher.wait_for_config(wait=True, sleep=lambda s: self.fail("should not wait"))
+        self.assertEqual(cfg["channels"]["discord"]["webhook_url"], "https://example.com/from-env")
+        self.assertEqual(oct(os.stat(self.path).st_mode & 0o777), "0o600")
+
+    def test_environment_webhook_overrides_the_file_but_a_placeholder_does_not(self):
+        os.makedirs(os.path.dirname(self.path))
+        cfg = watcher.starter_config()
+        cfg["channels"]["discord"]["webhook_url"] = "https://example.com/in-file"
+        with open(self.path, "w") as f:
+            json.dump(cfg, f)
+        os.environ["DISCORD_WEBHOOK_URL"] = watcher.PLACEHOLDER
+        self.assertEqual(watcher.read_config()[0]["channels"]["discord"]["webhook_url"], "https://example.com/in-file")
+        os.environ["DISCORD_WEBHOOK_URL"] = "https://example.com/from-env"
+        got, problems = watcher.read_config()
+        self.assertEqual(got["channels"]["discord"]["webhook_url"], "https://example.com/from-env")
+        self.assertEqual(problems, [])
+
+    def test_existing_config_is_never_overwritten(self):
+        os.makedirs(os.path.dirname(self.path))
+        with open(self.path, "w") as f:
+            f.write("{not json")
+        calls = []
+
+        def repair(seconds):
+            calls.append(seconds)
+            with open(self.path, "w") as f:
+                json.dump(watcher.starter_config() | {"channels": {"d": {"type": "ntfy", "topic": "t"}}, "watches": []}, f)
+
+        cfg = watcher.wait_for_config(wait=True, sleep=repair)
+        self.assertEqual(len(calls), 1)  # waited on the broken file instead of replacing it
+        self.assertIn("d", cfg["channels"])
+
+    def test_one_shot_modes_exit_instead_of_waiting(self):
+        with self.assertRaises(SystemExit) as cm:
+            watcher.wait_for_config(wait=False)
+        self.assertIn("placeholder", str(cm.exception))
+
+    def test_validate_reports_missing_keys_and_placeholders(self):
+        cfg = {"channels": {"d": {"type": "discord", "webhook_url": watcher.PLACEHOLDER},
+                            "t": {"type": "telegram", "bot_token": "x"}},
+               "watches": [{"name": "w", "source": "steam", "channels": ["d"]}]}
+        problems = " ".join(watcher.validate(cfg))
+        self.assertIn("placeholder", problems)
+        self.assertIn("'chat_id'", problems)
+        self.assertIn("'app_id'", problems)
+
+
 if __name__ == "__main__":
     unittest.main()

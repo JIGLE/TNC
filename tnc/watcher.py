@@ -213,36 +213,125 @@ def save_state(state):
     os.replace(tmp, STATE_PATH)  # atomic: a crash can't leave a half-written state file
 
 
+PLACEHOLDER = "PASTE_YOUR_WEBHOOK_URL_HERE"
+CHANNEL_REQUIRED = {"discord": ["webhook_url"], "telegram": ["bot_token", "chat_id"], "ntfy": ["topic"], "webhook": ["url"]}
+SOURCE_REQUIRED = {"steam": ["app_id"], "image": ["image"], "github": ["repo"]}
+
+
 def validate(cfg):
     problems = []
     for name, ch in cfg.get("channels", {}).items():
-        if ch.get("type") not in CHANNELS:
-            problems.append("channel %r has unknown type %r" % (name, ch.get("type")))
+        kind = ch.get("type")
+        if kind not in CHANNELS:
+            problems.append("channel %r has unknown type %r" % (name, kind))
+            continue
+        for key in CHANNEL_REQUIRED[kind]:
+            if not ch.get(key):
+                problems.append("channel %r is missing %r" % (name, key))
+            elif ch[key] == PLACEHOLDER:
+                problems.append("channel %r still has the placeholder %r: put your real value there" % (name, key))
     for w in cfg.get("watches", []):
-        if w.get("source") not in SOURCES:
-            problems.append("watch %r has unknown source %r" % (w.get("name"), w.get("source")))
+        kind = w.get("source")
+        if kind not in SOURCES:
+            problems.append("watch %r has unknown source %r" % (w.get("name"), kind))
+        else:
+            for key in SOURCE_REQUIRED[kind]:
+                if not w.get(key):
+                    problems.append("watch %r is missing %r" % (w.get("name"), key))
         for c in w.get("channels", []):
             if c not in cfg.get("channels", {}):
                 problems.append("watch %r uses undefined channel %r" % (w.get("name"), c))
     return problems
 
 
-def main():
-    cfg = load_json(CONFIG_PATH, None)
+def starter_config():
+    """First-run config. The Discord webhook comes from DISCORD_WEBHOOK_URL when set."""
+    webhook = os.environ.get("DISCORD_WEBHOOK_URL", "").strip() or PLACEHOLDER
+    return {
+        "interval_minutes": 15,
+        "alert_after_failures": 3,
+        "notify_on_first_run": False,
+        "message": "{app} was updated from build {old} to {new}. Expect a short downtime while it restarts.",
+        "channels": {"discord": {"type": "discord", "webhook_url": webhook, "username": "Dragonwilds Server"}},
+        "watches": [{"name": "dragonwilds-server", "source": "steam", "app_id": 4019830, "channels": ["discord"]}],
+    }
+
+
+def write_starter(path):
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)  # never overwrite, keep it private
+    with os.fdopen(fd, "w") as f:
+        json.dump(starter_config(), f, indent=2)
+        f.write("\n")
+
+
+def apply_env(cfg):
+    """DISCORD_WEBHOOK_URL, when set to a real value, wins over the file's Discord webhook.
+
+    This lets you change the webhook from the TrueNAS app settings without touching the file.
+    """
+    url = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+    if url and url != PLACEHOLDER:
+        for ch in cfg.get("channels", {}).values():
+            if isinstance(ch, dict) and ch.get("type") == "discord":
+                ch["webhook_url"] = url
+    return cfg
+
+
+def read_config():
+    """Returns (config, problems). Never raises on a missing or broken file."""
+    try:
+        cfg = load_json(CONFIG_PATH, None)
+    except ValueError as e:
+        return None, ["%s is not valid JSON: %s" % (CONFIG_PATH, e)]
     if cfg is None:
-        sys.exit("config not found at %s (copy config.example.json there)" % CONFIG_PATH)
-    problems = validate(cfg)
-    if problems:
-        sys.exit("config problems:\n  " + "\n  ".join(problems))
-    if "--test" in sys.argv:  # send one test message to every channel and exit
+        return None, ["no config at %s" % CONFIG_PATH]
+    apply_env(cfg)
+    return cfg, validate(cfg)
+
+
+def wait_for_config(wait=True, sleep=time.sleep, retry_seconds=30):
+    """Return a valid config. Creates a starter file if none exists.
+
+    With wait=True a missing or invalid config is logged and re-checked, instead of
+    exiting, so the container does not crash-loop while you edit it.
+    """
+    created = False
+    while True:
+        cfg, problems = read_config()
+        if cfg is None and not os.path.exists(CONFIG_PATH) and not created:
+            try:
+                write_starter(CONFIG_PATH)
+                created = True
+                log("created a starter config at %s" % CONFIG_PATH)
+                continue
+            except OSError as e:
+                problems = ["could not create %s: %s" % (CONFIG_PATH, e)]
+        if not problems:
+            return cfg
+        msg = "config not ready:\n  " + "\n  ".join(problems)
+        if not wait:
+            sys.exit(msg)
+        log(msg + "\n  (checking again in %d s)" % retry_seconds)
+        sleep(retry_seconds)
+
+
+def main():
+    once = "--once" in sys.argv
+    testing = "--test" in sys.argv
+    cfg = wait_for_config(wait=not (once or testing))
+    if testing:  # send one test message to every channel and exit
         for name in cfg["channels"]:
             notify(cfg, [name], "Companion test", "If you can read this, channel %r works." % name)
         return
-    interval = max(60, int(cfg.get("interval_minutes", 15)) * 60)
-    once = "--once" in sys.argv
-    log("watching %d app(s) every %d min" % (len(cfg["watches"]), interval // 60))
+    log("watching %d app(s) every %d min" % (len(cfg["watches"]), max(1, int(cfg.get("interval_minutes", 15)))))
     while True:
-        cfg = load_json(CONFIG_PATH, cfg)  # config edits apply without a restart
+        new, problems = read_config()  # config edits apply without a restart
+        if problems:  # a bad edit must not stop the watcher: keep the last good config
+            log("ignoring config edit, keeping the previous config:\n  " + "\n  ".join(problems))
+        else:
+            cfg = new
+        interval = max(60, int(cfg.get("interval_minutes", 15)) * 60)
         state = load_json(STATE_PATH, {})
         check(cfg, state)
         save_state(state)
