@@ -33,6 +33,7 @@ set it to public in the package's settings on GitHub, or add registry credential
 ```bash
 python -m unittest discover -s tests -v
 ```
+This repository uses SHA-256 git hashes, so the workflow clones with plain `git` instead of `actions/checkout`, which cannot fetch them.
 Pushes to `main` build and publish the image through GitHub Actions. Pull requests run the tests and a build without publishing.
 
 ## Notes
