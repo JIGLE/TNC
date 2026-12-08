@@ -1,0 +1,12 @@
+FROM python:3.13-alpine
+
+ENV PYTHONUNBUFFERED=1 \
+    CONFIG_PATH=/data/config.json \
+    STATE_PATH=/data/state.json
+
+WORKDIR /app
+COPY tnc/ /app/tnc/
+
+# Config and state live in the mounted /data folder, never in the image.
+VOLUME /data
+CMD ["python", "-m", "tnc.watcher"]

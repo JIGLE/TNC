@@ -1,0 +1,14 @@
+# Paste into TrueNAS: Apps > Discover Apps > Install via YAML.
+# 1. Create a dataset, e.g. /mnt/POOL/apps/tnc
+# 2. Put config.json in it (start from config.example.json).
+# 3. Change the path and timezone below, then install.
+# To update: Apps > tnc > pull the new image (or Stop, then Start).
+services:
+  tnc:
+    image: ghcr.io/jigle/tnc:latest
+    container_name: tnc
+    restart: unless-stopped
+    environment:
+      TZ: Europe/London
+    volumes:
+      - /mnt/POOL/apps/tnc:/data

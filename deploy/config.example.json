@@ -1,0 +1,23 @@
+{
+  "interval_minutes": 15,
+  "alert_after_failures": 3,
+  "notify_on_first_run": false,
+  "message": "{app} was updated from {old} to {new}. Expect a short downtime while it restarts.",
+
+  "channels": {
+    "discord": {
+      "type": "discord",
+      "webhook_url": "https://discord.com/api/webhooks/PASTE_YOUR_WEBHOOK_HERE",
+      "username": "Dragonwilds Server"
+    }
+  },
+
+  "watches": [
+    {
+      "name": "dragonwilds-server",
+      "source": "steam",
+      "app_id": 4019830,
+      "channels": ["discord"]
+    }
+  ]
+}
