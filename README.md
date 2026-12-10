@@ -45,7 +45,9 @@ It is off until you give Companion access to TrueNAS's app storage. Edit the app
 ```yaml
       - /mnt/.ix-apps:/ixapps
 ```
-Then open **Icons**, pick an app, paste a link to an image and save. Reload the TrueNAS Apps page to see it.
+Then open **Icons** and pick an app. Either enter the address you open the app at (for example `http://192.168.1.10:8096`) and click **Find icon** to use the icon its web page already declares, or paste a link to an image. Save, then reload the TrueNAS Apps page.
+
+By default a found icon is embedded in TrueNAS's metadata (up to 100 KB), so it still shows when the app is stopped. Untick the box to store a link to the app's own icon instead. Use the app's LAN address, not `localhost`, because Companion runs in its own container.
 
 What it does: it adds one `icon:` line to each app's `metadata.yaml` and to the combined `/mnt/.ix-apps/metadata.yaml` that the Apps page reads, and re-checks once a minute. Before changing a file it saves a copy in `/data/icon-backups` (the last 10 per app). This is the only feature that edits TrueNAS's own files and it is not an official TrueNAS feature, so it may stop working after a TrueNAS upgrade. To undo everything, remove the volume line and click **Remove icon**, or copy a backup back.
 

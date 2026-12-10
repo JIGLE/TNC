@@ -279,9 +279,40 @@ class WebTest(unittest.TestCase):
             self.assertEqual(self.call("PUT", "/api/icons", bad)[0], 400)
         self.assertEqual(self.call("PUT", "/api/icons", {"name": "companion", "icon": "https://x.test/a.png"}, header=False)[0], 403)
 
+    def test_icon_finder_and_embedded_icons_through_the_api(self):
+        ix = self.with_ix()
+        self.login()
+        png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+
+        class Page(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                body = {"/": b'<link rel="icon" href="/i.png">', "/i.png": png}.get(self.path)
+                self.send_response(200 if body else 404)
+                self.end_headers()
+                self.wfile.write(body or b"")
+
+        page = serve(Page)
+        try:
+            status, found, _ = self.call("POST", "/api/icons/find", {"url": "http://127.0.0.1:%d/" % page.server_port})
+        finally:
+            page.shutdown()
+        self.assertEqual(status, 200)
+        data = found["candidates"][0]["data"]
+        self.assertTrue(data.startswith("data:image/png;base64,"))
+        self.assertEqual(self.call("PUT", "/api/icons", {"name": "companion", "icon": data})[0], 200)
+        with open(os.path.join(ix, "app_configs", "companion", "metadata.yaml")) as f:
+            self.assertIn("  icon: '" + data + "'\n", f.read())
+        self.assertEqual(self.call("POST", "/api/icons/find", {"url": "file:///etc/passwd"})[0], 400)
+        self.assertEqual(self.call("PUT", "/api/icons", {"name": "companion", "icon": "data:text/html;base64,PGI+"})[0], 400)
+        self.assertEqual(self.call("POST", "/api/icons/find", {"url": "http://127.0.0.1:1/"}, header=False)[0], 403)
+        self.assertIn("img-src https: http: data:", self.call("GET", "/")[2].getheader("Content-Security-Policy"))
+
     def test_page_allows_icon_previews_but_still_no_scripts_from_elsewhere(self):
         csp = self.call("GET", "/")[2].getheader("Content-Security-Policy")
-        self.assertIn("img-src https: http:", csp)
+        self.assertIn("img-src https: http: data:", csp)
         self.assertIn("script-src 'self'", csp)
 
 

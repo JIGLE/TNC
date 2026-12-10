@@ -1,7 +1,10 @@
+import base64
 import os
 import stat
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from tnc import icons, watcher
 
@@ -195,6 +198,102 @@ class FilesTest(unittest.TestCase):
         self.assertEqual(apps["mealie"]["title"], "Mealie")
         self.assertIsNone(apps["mealie"]["wanted"])
         self.assertEqual(apps["mealie"]["icon"], "https://media.sys.truenas.net/apps/mealie/icons/icon.png")
+
+
+PNG = (b"\x89PNG\r\n\x1a\n" + b"\x00" * 40)
+SVG = b'<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>'
+
+
+class ImageTest(unittest.TestCase):
+    def test_sniff_goes_by_the_bytes_not_the_name(self):
+        self.assertEqual(icons.sniff(PNG), "image/png")
+        self.assertEqual(icons.sniff(SVG), "image/svg+xml")
+        self.assertEqual(icons.sniff(b"\x00\x00\x01\x00rest"), "image/x-icon")
+        self.assertEqual(icons.sniff(b"RIFFxxxxWEBPrest"), "image/webp")
+        self.assertIsNone(icons.sniff(b"<html><body>not an image</body></html>"))
+        self.assertIsNone(icons.sniff(b""))
+
+    def test_embedding_is_limited_to_small_real_images(self):
+        uri = icons.to_data_uri(PNG)
+        self.assertTrue(uri.startswith("data:image/png;base64,"))
+        self.assertTrue(icons.valid_icon(uri))
+        self.assertIsNone(icons.to_data_uri(PNG + b"\x00" * icons.MAX_EMBED))
+        self.assertIsNone(icons.to_data_uri(b"just text"))
+
+    def test_valid_icon_accepts_links_and_small_images_only(self):
+        self.assertTrue(icons.valid_icon("https://x.test/a.png"))
+        for bad in ("javascript:alert(1)", "file:///etc/passwd", "data:text/html;base64,PGI+", "data:image/png;base64,@@@",
+                    "data:image/png;base64," + base64.b64encode(b"not an image").decode(), "", None, 5):
+            self.assertFalse(icons.valid_icon(bad), bad)
+
+    def test_an_embedded_image_is_written_and_read_back_whole(self):
+        uri = icons.to_data_uri(PNG)
+        out = icons.set_icon(COMPANION, ["metadata"], uri)
+        self.assertEqual(icons.get_icon(out, ["metadata"]), uri)
+        self.assertEqual(len(out.split("\n")), len(COMPANION.split("\n")) + 1)
+
+
+class PageIconTest(unittest.TestCase):
+    PAGE = b"""<html><head>
+      <link rel="icon" href="/small.png" sizes="16x16">
+      <link rel="shortcut icon" href="/old.ico">
+      <link rel="apple-touch-icon" href="/touch.png" sizes="180x180">
+      <link rel="stylesheet" href="/x.css">
+    </head></html>"""
+
+    def fake(self, files):
+        def get(url, limit, timeout=5):
+            path = "/" + url.split("/", 3)[3] if url.count("/") > 2 else "/"
+            if path not in files:
+                raise OSError("404")
+            return files[path]
+        return get
+
+    def test_finds_declared_icons_best_first_and_skips_non_images(self):
+        files = {"/": self.PAGE, "/small.png": PNG, "/touch.png": PNG + b"1", "/old.ico": b"<html>login</html>"}
+        got = icons.find_page_icons("http://nas:8096/", self.fake(files))
+        self.assertEqual([c["url"] for c in got["candidates"]], ["http://nas:8096/touch.png", "http://nas:8096/small.png"])
+        self.assertTrue(got["candidates"][0]["data"].startswith("data:image/png"))
+
+    def test_falls_back_to_favicon_when_the_page_declares_nothing(self):
+        got = icons.find_page_icons("http://nas:8096/app/", self.fake({"/app/": b"<html></html>", "/favicon.ico": b"\x00\x00\x01\x00ico"}))
+        self.assertEqual([c["url"] for c in got["candidates"]], ["http://nas:8096/favicon.ico"])
+
+    def test_reports_an_unreachable_page(self):
+        got = icons.find_page_icons("http://nas:1/", self.fake({}))
+        self.assertEqual(got["candidates"], [])
+        self.assertIn("could not read the page", got["error"])
+
+    def test_big_images_are_offered_as_links_only(self):
+        big = PNG + b"\x00" * icons.MAX_EMBED
+        got = icons.find_page_icons("http://nas/", self.fake({"/": self.PAGE, "/touch.png": big}))
+        self.assertIsNone(got["candidates"][0]["data"])
+        self.assertEqual(got["candidates"][0]["bytes"], len(big))
+
+    def test_fetch_refuses_other_schemes(self):
+        with self.assertRaises(ValueError):
+            icons.fetch("file:///etc/passwd", 100)
+
+    def test_a_real_page_over_http(self):
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                body = {"/": b'<link rel="icon" href="logo.png">', "/logo.png": PNG}.get(self.path)
+                self.send_response(200 if body else 404)
+                self.end_headers()
+                self.wfile.write(body or b"")
+
+        srv = HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            got = icons.find_page_icons("http://127.0.0.1:%d/" % srv.server_port)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        self.assertEqual(len(got["candidates"]), 1)
+        self.assertTrue(got["candidates"][0]["url"].endswith("/logo.png"))
 
 
 if __name__ == "__main__":
