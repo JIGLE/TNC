@@ -166,7 +166,7 @@ function watchEditor() {
               n + ' (' + typeLabel(config.channels[n].type) + ')')))
         : h('p', {class: 'muted'}, 'No channels yet. ', h('a', {href: '#/channels'}, 'Add one first.'))),
     h('label', {class: 'f'}, 'Message (optional; variables {app} {old} {new})',
-      h('textarea', {rows: 3, value: d.message, placeholder: config.message || 'Default: {app} was updated from {old} to {new}.',
+      h('textarea', {rows: 3, value: d.message, placeholder: config.message || 'Default: "{app} has updated" plus a short summary of the latest patch notes.',
         oninput: (e) => { d.message = e.target.value; }})),
     h('label', {class: 'check'}, h('input', {type: 'checkbox', checked: d.enabled, onchange: (e) => { d.enabled = e.target.checked; }}), 'Active'),
     h('p', {class: 'err', role: 'alert'}, d.error),
@@ -421,7 +421,7 @@ function settingsView() {
     }},
       h('label', {class: 'f'}, 'Check every (minutes)', h('input', {type: 'number', min: 1, max: 1440, value: String(d.interval), oninput: (e) => { d.interval = e.target.value; }})),
       h('label', {class: 'f'}, 'Warn me after this many failed checks in a row', h('input', {type: 'number', min: 1, max: 100, value: String(d.fails), oninput: (e) => { d.fails = e.target.value; }})),
-      h('label', {class: 'f'}, 'Default message (variables {app} {old} {new})', h('textarea', {rows: 3, value: d.message, placeholder: '{app} was updated from {old} to {new}.', oninput: (e) => { d.message = e.target.value; }})),
+      h('label', {class: 'f'}, 'Default message (variables {app} {old} {new} {notes})', h('textarea', {rows: 3, value: d.message, placeholder: 'Leave empty for the default: "{app} has updated" plus patch-note summary', oninput: (e) => { d.message = e.target.value; }})),
       h('label', {class: 'check'}, h('input', {type: 'checkbox', checked: d.first, onchange: (e) => { d.first = e.target.checked; }}), 'Send a message when a new watch starts'),
       result, err,
       h('div', {class: 'btns'}, h('button', {class: 'btn primary', type: 'submit'}, 'Save'))),
