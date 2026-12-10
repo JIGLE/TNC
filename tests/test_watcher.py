@@ -149,6 +149,34 @@ class WatcherTest(unittest.TestCase):
         text = Mock.posts[0]["embeds"][0]["description"]
         self.assertTrue(text.startswith("srv: 100 -> 101\n[Update 1.1: Luminance]"))
 
+    def _manifest(self, build):
+        path = os.path.join(self.tmp.name if hasattr(self, "tmp") else tempfile.gettempdir(), "appmanifest_1.acf")
+        with open(path, "w") as f:
+            f.write('"AppState"\n{\n\t"appid"\t\t"1"\n\t"buildid"\t\t"%s"\n}\n' % build)
+        return path
+
+    def test_running_build_reads_appmanifest(self):
+        path = self._manifest("98765")
+        self.assertEqual(watcher.running_build({"manifest_path": path}), "98765")
+        self.assertIsNone(watcher.running_build({"manifest_path": path + ".missing"}))
+        self.assertIsNone(watcher.running_build({}))
+
+    def test_update_message_shows_running_build_then_confirms_apply(self):
+        path = self._manifest("100")
+        self.cfg["watches"][0]["manifest_path"] = path
+        self.run_check()
+        Mock.build = "101"
+        self.run_check()
+        self.assertTrue(Mock.posts[0]["embeds"][0]["description"].endswith("100 \u2192 101 \u00b7 running build 100 (restart to update)"))
+        self.run_check()
+        self.assertEqual(len(Mock.posts), 1)  # still old build: no follow-up
+        self._manifest("101")
+        self.run_check()
+        self.assertEqual(len(Mock.posts), 2)
+        self.assertEqual(Mock.posts[1]["embeds"][0]["title"], "srv: now running the latest build")
+        self.run_check()
+        self.assertEqual(len(Mock.posts), 2)  # only once
+
     def test_clean_notes_strips_markup_and_limits(self):
         lines = watcher.clean_notes("[b]Hi[/b]\n[url=http://a]A very long patch line " + "word " * 60 + "[/url]\nsecond real line here\nthird real line here")
         self.assertEqual(len(lines), 2)

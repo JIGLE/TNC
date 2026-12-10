@@ -51,6 +51,13 @@ By default a found icon is embedded in TrueNAS's metadata (up to 100 KB), so it 
 
 What it does: it adds one `icon:` line to each app's `metadata.yaml` and to the combined `/mnt/.ix-apps/metadata.yaml` that the Apps page reads, and re-checks once a minute. Before changing a file it saves a copy in `/data/icon-backups` (the last 10 per app). This is the only feature that edits TrueNAS's own files and it is not an official TrueNAS feature, so it may stop working after a TrueNAS upgrade. To undo everything, remove the volume line and click **Remove icon**, or copy a backup back.
 
+## Which build is actually running (optional)
+Steam shows the newest build, not the one your server has installed. To compare them, give Companion read-only access to the game server's folder: add a line under `volumes:`, for example
+```yaml
+      - /mnt/yourpool/apps/dragonwilds:/server:ro
+```
+then on the Steam watch set **Running-build file** (`manifest_path`) to the server's Steam appmanifest, e.g. `/server/steamapps/appmanifest_4019830.acf`. Find it with `find /mnt/yourpool/apps/dragonwilds -name "appmanifest_*.acf"`. Update messages then end with `running build X (restart to update)`, and one more message says when the server is running the latest build. `{running}` places it in a custom message. If the file cannot be read, the part is left out.
+
 ## Safety nets
 - A source that fails 3 times in a row (`alert_after_failures`) sends an alert, then a "recovered" message. The watcher never goes silent.
 - If every channel on a watch is down during an update, it retries on the next check.

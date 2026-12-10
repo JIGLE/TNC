@@ -108,6 +108,24 @@ def latest_news(w):
         return None
 
 
+def running_build(w):
+    """Build ID the game server has installed, read from its Steam appmanifest, or None.
+
+    Needs the server's folder mounted read-only and `manifest_path` set on the watch.
+    Any problem (no path, file missing, no buildid) just means "unknown".
+    """
+    path = w.get("manifest_path")
+    if not path:
+        return None
+    try:
+        with open(path, errors="replace") as f:
+            m = re.search(r'"buildid"\s+"(\d+)"', f.read())
+        return m.group(1) if m else None
+    except OSError as e:
+        log("%s: cannot read %s: %s" % (w.get("name"), path, e))
+        return None
+
+
 def _split_image(image):
     """'owner/name:tag' -> (registry, repo, tag). Docker Hub and ghcr.io only."""
     tag = "latest"
@@ -271,7 +289,7 @@ def notify(cfg, names, title, text):
 
 
 # ------------------------------------------------------------------- core
-DEFAULT_MESSAGE = "**{app} has updated.**\n{notes}\n-# Server build {old} \u2192 {new}"
+DEFAULT_MESSAGE = "**{app} has updated.**\n{notes}\n-# Server build {old} \u2192 {new}{running}"
 
 
 def format_notes(news):
@@ -283,9 +301,16 @@ def format_notes(news):
     return "\n".join(out)
 
 
-def render(template, w, old, new, notes=""):
+def format_running(running, latest):
+    """Text for the {running} placeholder; empty when the running build is unknown."""
+    if not running:
+        return ""
+    return " \u00b7 running build %s%s" % (running, "" if running == str(latest) else " (restart to update)")
+
+
+def render(template, w, old, new, notes="", running=""):
     text = template.replace("{app}", w["name"]).replace("{old}", str(old)).replace("{new}", str(new))
-    return text.replace("{notes}", notes)
+    return text.replace("{notes}", notes).replace("{running}", running)
 
 
 def record(state, watch, kind, text, delivered):
@@ -333,7 +358,7 @@ def check(cfg, state):
             tpl = w.get("message") or default_tpl
             news = latest_news(w)
             notes = format_notes(news)
-            text = render(tpl, w, old, value, notes)
+            text = render(tpl, w, old, value, notes, format_running(running_build(w), value))
             if notes and "{notes}" not in tpl:  # custom message without {notes}: keep it, add notes after
                 text += "\n" + notes
             text = re.sub(r"\n{3,}", "\n\n", text).replace("\n\n-#", "\n-#").strip()
@@ -342,10 +367,20 @@ def check(cfg, state):
             if sent or not w["channels"]:
                 st["value"] = value
                 st["last_change"] = {"ts": int(time.time()), "old": old, "new": value}
+                running = running_build(w)
+                if running and running != str(value):
+                    st["awaiting_restart"] = True
             else:
                 log("%s: no channel accepted the message, will retry next check" % name)
         else:
             log("%s: unchanged (%s)" % (name, value))
+            if st.get("awaiting_restart") and running_build(w) == str(value):
+                title = "%s: now running the latest build" % name
+                text = "%s is running build %s." % (name, value)
+                sent = notify(cfg, w["channels"], title, text)
+                record(state, name, "applied", text, sent)
+                if sent or not w["channels"]:
+                    st.pop("awaiting_restart", None)
 
 
 def load_json(path, default):

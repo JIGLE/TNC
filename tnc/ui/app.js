@@ -110,17 +110,19 @@ function shell(content) {
 // ---------------------------------------------------------------- watches
 function newWatch() {
   const only = Object.keys(config.channels);
-  return {orig: null, name: '', enabled: true, source: 'steam', value: '', channels: only.length === 1 ? only : [], message: '', error: ''};
+  return {orig: null, name: '', enabled: true, source: 'steam', value: '', channels: only.length === 1 ? only : [], message: '', manifest: '', news: '', error: ''};
 }
 function editWatch(w) {
   const f = schema.sources[w.source].field.key;
   return {orig: w.name, name: w.name, enabled: w.enabled !== false, source: w.source, value: String(w[f] ?? ''),
-          channels: [...(w.channels || [])], message: w.message || '', error: ''};
+          channels: [...(w.channels || [])], message: w.message || '', manifest: w.manifest_path || '', news: w.news_app_id || '', error: ''};
 }
 function watchFromDraft(d) {
   const w = {name: d.name.trim(), source: d.source, enabled: d.enabled, channels: d.channels};
   w[schema.sources[d.source].field.key] = d.value.trim();
   if (d.message.trim()) w.message = d.message;
+  if (d.source === 'steam' && d.manifest.trim()) w.manifest_path = d.manifest.trim();
+  if (d.source === 'steam' && d.news) w.news_app_id = d.news;
   return w;
 }
 async function pushConfig(next) { await api('PUT', '/api/config', next); await refresh(); }
@@ -159,13 +161,17 @@ function watchEditor() {
     h('p', {class: 'muted'}, src.hint),
     h('label', {class: 'f'}, src.field.label,
       h('input', {type: 'text', value: d.value, required: true, placeholder: src.field.placeholder, oninput: (e) => { d.value = e.target.value; }})),
+    d.source === 'steam' && h('label', {class: 'f'}, 'Running-build file (optional)',
+      h('input', {type: 'text', value: d.manifest, placeholder: '/server/steamapps/appmanifest_4019830.acf', autocomplete: 'off',
+        oninput: (e) => { d.manifest = e.target.value; }}),
+      h('span', {class: 'muted'}, 'Mount the game server\u2019s folder read-only into this app, then point here. Updates then say which build is actually running.')),
     h('div', {}, h('div', {class: 'f muted', style: 'font-weight:600;margin-bottom:6px'}, 'Notify through'),
       names.length
         ? h('div', {role: 'group', 'aria-label': 'Channels', class: 'seg'},
             names.map(n => h('button', {type: 'button', class: 'pill', 'aria-pressed': String(d.channels.includes(n)), onclick: () => toggle(n)},
               n + ' (' + typeLabel(config.channels[n].type) + ')')))
         : h('p', {class: 'muted'}, 'No channels yet. ', h('a', {href: '#/channels'}, 'Add one first.'))),
-    h('label', {class: 'f'}, 'Message (optional; variables {app} {old} {new})',
+    h('label', {class: 'f'}, 'Message (optional; variables {app} {old} {new} {notes} {running})',
       h('textarea', {rows: 3, value: d.message, placeholder: config.message || 'Default: "{app} has updated" plus a short summary of the latest patch notes.',
         oninput: (e) => { d.message = e.target.value; }})),
     h('label', {class: 'check'}, h('input', {type: 'checkbox', checked: d.enabled, onchange: (e) => { d.enabled = e.target.checked; }}), 'Active'),
