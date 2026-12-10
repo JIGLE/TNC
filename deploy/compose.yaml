@@ -1,18 +1,21 @@
-# TrueNAS: Apps > Discover Apps > Install via YAML. Name the app: tnc
+# TrueNAS: Apps > Discover Apps > Install via YAML. Name the app anything in lowercase, e.g. companion.
 #
-# 1. Replace PASTE_YOUR_WEBHOOK_URL_HERE below with your Discord webhook URL.
-# 2. Install. That's it: the app creates its own config and starts watching Dragonwilds.
+# 1. Install this as it is.
+# 2. Open the app's logs and copy the password from the line "UI on port 8787. Password: ...".
+# 3. Open http://YOUR-NAS-IP:8787, log in, and add your Discord webhook under Channels.
 #
-# To change the webhook later, edit DISCORD_WEBHOOK_URL in the app settings.
 # To update the app: pull the new image (or Stop, then Start).
 services:
   tnc:
     image: ghcr.io/jigle/tnc:latest
     container_name: tnc
     restart: unless-stopped
+    ports:
+      - "8787:8787"        # change the left number if 8787 is already used on your NAS
     environment:
       TZ: Europe/Copenhagen
-      DISCORD_WEBHOOK_URL: "PASTE_YOUR_WEBHOOK_URL_HERE"
+      # Optional. Choose your own UI password instead of the generated one:
+      # TNC_PASSWORD: "choose-a-password"
     volumes:
       - tnc-data:/data
 

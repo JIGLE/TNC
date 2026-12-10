@@ -6,25 +6,31 @@ Tells your chat channels when an app on your TrueNAS has an update. Starting wit
 Planned next: a web UI, more channels, and app icon repair. See the project plan in the issues.
 
 ## Install on TrueNAS
-1. Apps > Discover Apps > Install via YAML. Name the app `tnc` (lowercase).
-2. Paste [`deploy/compose.yaml`](deploy/compose.yaml) and replace `PASTE_YOUR_WEBHOOK_URL_HERE` with your Discord webhook URL.
-3. Install. The app creates its own config and starts watching the Dragonwilds server.
+1. Apps > Discover Apps > Install via YAML. Name the app anything in lowercase, e.g. `companion`.
+2. Paste [`deploy/compose.yaml`](deploy/compose.yaml) and install. There is nothing to edit.
+3. Open the app's logs and copy the password from the line `UI on port 8787. Password: ...`.
+4. Open `http://YOUR-NAS-IP:8787`, log in, go to **Channels** and add your Discord webhook (Save and send test).
 
-Check the app's logs: you should see `watching 1 app(s)` and then `dragonwilds-server: baseline <build>`.
-The first run sends nothing. A changed build after that sends a Discord message.
+The first start already watches the RuneScape: Dragonwilds server (Steam app 4019830). Until a channel is complete,
+the page shows a banner saying what is missing, and the watcher waits instead of crashing.
 
-To send a test message right away, open a shell in the app and run `python -m tnc.watcher --test`.
-
-- **Change the webhook later:** edit `DISCORD_WEBHOOK_URL` in the app settings. It wins over the file.
+- **Watches:** add other apps (Steam build, Docker image, GitHub release) and choose which channels each one tells.
+- **Channels:** Discord, Telegram, ntfy, Slack, Email, or a generic webhook (for bridges to WhatsApp, Matrix, Home Assistant).
+- **Settings:** check interval, when to warn about a failing check, default message.
+- **Change the password:** add `TNC_PASSWORD` to the compose `environment`. Otherwise one is generated and kept in `/data/auth.json`.
 - **Update the app:** pull the new image, or stop and start the app.
-- **No webhook yet?** The app waits and logs what is missing instead of crashing.
-- **Keep the config in a dataset** you can edit from the TrueNAS file browser: swap the volume line as described at the bottom of the compose file.
+- **Port in use?** Change the left number in `ports:`.
+- **Webhook from the app settings:** `DISCORD_WEBHOOK_URL`, if you set it in the compose `environment`, still works and overrides the Discord webhook in the file.
+- **Headless:** set `TNC_UI=0` to run without the web page and edit `config.json` by hand.
+
+The page uses plain HTTP and a password, so keep it on your home network. Do not expose the port to the internet.
+Webhook URLs and tokens are never sent back to the browser: they show as `********` and stay saved unless you type a new value.
 
 The image is `ghcr.io/jigle/tnc`. If TrueNAS cannot pull it, the package is probably private:
 set it to public in the package's settings on GitHub, or add registry credentials in TrueNAS.
 
 ## Config
-- `channels`: `discord`, `telegram`, `ntfy`, or `webhook` (generic JSON POST, for bridges to WhatsApp, Matrix, Home Assistant).
+- `channels`: `discord`, `telegram`, `ntfy`, `slack`, `email`, or `webhook` (generic JSON POST). The UI edits this file for you.
 - `watches`: one per app. `source` is `steam` (needs `app_id`), `image` (Docker Hub or ghcr.io, needs `image`) or `github` (needs `repo`).
 - `config.json` is re-read on every check, so edits apply without a restart. A broken edit is ignored (the previous config keeps running) and logged. Delete `state.json` to start over from a fresh baseline.
 - To edit it with the default volume: `docker exec -it tnc vi /data/config.json`. Or use a dataset, as above.

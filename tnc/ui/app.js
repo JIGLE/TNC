@@ -1,0 +1,338 @@
+(() => {
+'use strict';
+const root = document.getElementById('app');
+let schema = null, config = null, status = null;
+let route = (location.hash.replace('#/', '') || 'watches');
+let wDraft = null, cDraft = null;   // the open editor, or null
+let note = {};                      // short messages: {watch, channel, settings, activity}
+let timer = null;
+
+// ---------------------------------------------------------------- helpers
+const PROPS = ['value', 'checked', 'disabled', 'selected'];
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  const late = [];
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false && !PROPS.includes(k)) continue;
+    if (k === 'class') el.className = v;
+    else if (k === 'style') el.style.cssText = v;   // CSSOM, not a style attribute: allowed by our strict CSP
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (PROPS.includes(k)) late.push([k, v]);
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat(Infinity)) {
+    if (kid == null || kid === false) continue;
+    el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  }
+  for (const [k, v] of late) el[k] = v;   // after children, so <select> can find its option
+  return el;
+}
+
+async function api(method, path, body) {
+  const res = await fetch(path, {
+    method, credentials: 'same-origin',
+    headers: {'Content-Type': 'application/json', 'X-TNC': '1'},
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && path !== '/api/login') { showLogin(); throw new Error('login required'); }
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+const COLORS = ['#b4532a', '#2f7d6d', '#5a4bc4', '#7a5f14', '#1f77a8', '#7a3b6e'];
+function color(name) { let n = 0; for (const c of name) n = (n * 31 + c.charCodeAt(0)) >>> 0; return COLORS[n % COLORS.length]; }
+function tile(name) { return h('span', {class: 'tile', style: 'background:' + color(name), 'aria-hidden': 'true'}, name.charAt(0).toUpperCase()); }
+
+function ago(ts) {
+  if (!ts) return 'never';
+  const s = Math.max(0, (status ? status.now : Date.now() / 1000) - ts);
+  if (s < 60) return 'just now';
+  if (s < 3600) return Math.floor(s / 60) + ' min ago';
+  if (s < 86400) return Math.floor(s / 3600) + ' h ago';
+  return Math.floor(s / 86400) + ' d ago';
+}
+
+function typeLabel(t) { return schema.channels[t] ? schema.channels[t].label : t; }
+
+function sourceText(w) {
+  const src = schema.sources[w.source];
+  return src ? src.label + ' · ' + (w[src.field.key] ?? '?') : w.source;
+}
+
+function chipFor(w) {
+  if (!w.enabled) return ['Paused', ''];
+  const live = status.watches.find(s => s.name === w.name) || {};
+  if (live.failures > 0) return ['Check failing', 'bad'];
+  if (!live.value) return ['Waiting for first check', ''];
+  return ['Watching', 'ok'];
+}
+
+// ------------------------------------------------------------------ login
+function showLogin(error) {
+  clearInterval(timer);
+  const input = h('input', {id: 'pw', type: 'password', autocomplete: 'current-password', required: true});
+  const err = h('p', {class: 'err', role: 'alert'}, error || '');
+  const form = h('form', {class: 'card', onsubmit: async (e) => {
+    e.preventDefault();
+    try { await api('POST', '/api/login', {password: input.value}); await start(); }
+    catch (ex) { err.textContent = ex.message === 'wrong password' ? 'Wrong password.' : ex.message; input.select(); }
+  }},
+    h('h1', {}, 'TNC Companion'),
+    h('p', {class: 'muted'}, 'Enter the password. On first start it is printed in the app’s log.'),
+    h('label', {class: 'f', for: 'pw'}, 'Password', input), err,
+    h('button', {class: 'btn primary', type: 'submit'}, 'Log in'));
+  root.replaceChildren(h('div', {class: 'login'}, form));
+  input.focus();
+}
+
+// ----------------------------------------------------------------- layout
+function shell(content) {
+  const paused = status.problems.length > 0;
+  const link = (id, text) => h('a', {href: '#/' + id, 'aria-current': route === id ? 'page' : null}, text);
+  return h('div', {class: 'shell'},
+    h('nav', {class: 'side', 'aria-label': 'Companion'},
+      h('div', {class: 'brand'}, h('span', {class: 'logo', 'aria-hidden': 'true'}, 'C'),
+        h('div', {}, h('strong', {}, 'Companion'), h('div', {class: 'muted'}, 'for TrueNAS SCALE'))),
+      h('div', {class: 'nav'}, link('watches', 'Watches'), link('channels', 'Channels'), link('settings', 'Settings')),
+      h('div', {class: 'foot'},
+        h('div', {}, h('span', {class: 'dot' + (paused ? ' warn' : '')}), paused ? 'Watcher paused' : 'Watcher running'),
+        h('button', {class: 'btn', onclick: async () => { await api('POST', '/api/logout', {}); showLogin(); }}, 'Log out'))),
+    h('main', {class: 'main'},
+      paused && h('div', {class: 'banner', role: 'alert'},
+        h('strong', {}, 'The watcher is paused until this is fixed:'),
+        h('ul', {}, status.problems.map(p => h('li', {}, p))),
+        h('p', {class: 'muted'}, 'Open ', h('a', {href: '#/channels'}, 'Channels'), ' to fix a webhook or other channel setting.')),
+      content));
+}
+
+// ---------------------------------------------------------------- watches
+function newWatch() {
+  const only = Object.keys(config.channels);
+  return {orig: null, name: '', enabled: true, source: 'steam', value: '', channels: only.length === 1 ? only : [], message: '', error: ''};
+}
+function editWatch(w) {
+  const f = schema.sources[w.source].field.key;
+  return {orig: w.name, name: w.name, enabled: w.enabled !== false, source: w.source, value: String(w[f] ?? ''),
+          channels: [...(w.channels || [])], message: w.message || '', error: ''};
+}
+function watchFromDraft(d) {
+  const w = {name: d.name.trim(), source: d.source, enabled: d.enabled, channels: d.channels};
+  w[schema.sources[d.source].field.key] = d.value.trim();
+  if (d.message.trim()) w.message = d.message;
+  return w;
+}
+async function pushConfig(next) { await api('PUT', '/api/config', next); await refresh(); }
+
+async function saveWatch() {
+  const d = wDraft, w = watchFromDraft(d);
+  const next = structuredClone(config);
+  const i = next.watches.findIndex(x => x.name === d.orig);
+  if (i >= 0) next.watches[i] = w; else next.watches.push(w);
+  try { await pushConfig(next); wDraft = null; note.watch = 'Saved. Checking now…'; }
+  catch (e) { d.error = e.message; }
+  render();
+}
+async function deleteWatch() {
+  if (!confirm('Delete the watch "' + wDraft.orig + '"?')) return;
+  const next = structuredClone(config);
+  next.watches = next.watches.filter(x => x.name !== wDraft.orig);
+  try { await pushConfig(next); wDraft = null; note.watch = 'Deleted.'; }
+  catch (e) { wDraft.error = e.message; }
+  render();
+}
+
+function watchEditor() {
+  const d = wDraft;
+  const src = schema.sources[d.source];
+  const names = Object.keys(config.channels);
+  const toggle = (n) => { d.channels = d.channels.includes(n) ? d.channels.filter(x => x !== n) : [...d.channels, n]; render(); };
+  return h('form', {class: 'card editor', onsubmit: (e) => { e.preventDefault(); saveWatch(); }},
+    h('h2', {}, d.orig ? 'Edit ' + d.orig : 'New watch'),
+    h('label', {class: 'f'}, 'Name' + (d.orig ? '' : ' (letters, digits, - and _)'),
+      h('input', {type: 'text', value: d.name, disabled: !!d.orig, required: true, maxlength: 40, placeholder: 'dragonwilds-server',
+        oninput: (e) => { d.name = e.target.value; }})),
+    h('div', {role: 'group', 'aria-label': 'What to watch', class: 'seg'},
+      Object.entries(schema.sources).map(([id, s]) =>
+        h('button', {type: 'button', class: 'pill', 'aria-pressed': String(id === d.source), onclick: () => { d.source = id; d.value = ''; render(); }}, s.label))),
+    h('p', {class: 'muted'}, src.hint),
+    h('label', {class: 'f'}, src.field.label,
+      h('input', {type: 'text', value: d.value, required: true, placeholder: src.field.placeholder, oninput: (e) => { d.value = e.target.value; }})),
+    h('div', {}, h('div', {class: 'f muted', style: 'font-weight:600;margin-bottom:6px'}, 'Notify through'),
+      names.length
+        ? h('div', {role: 'group', 'aria-label': 'Channels', class: 'seg'},
+            names.map(n => h('button', {type: 'button', class: 'pill', 'aria-pressed': String(d.channels.includes(n)), onclick: () => toggle(n)},
+              n + ' (' + typeLabel(config.channels[n].type) + ')')))
+        : h('p', {class: 'muted'}, 'No channels yet. ', h('a', {href: '#/channels'}, 'Add one first.'))),
+    h('label', {class: 'f'}, 'Message (optional; variables {app} {old} {new})',
+      h('textarea', {rows: 3, value: d.message, placeholder: config.message || 'Default: {app} was updated from {old} to {new}.',
+        oninput: (e) => { d.message = e.target.value; }})),
+    h('label', {class: 'check'}, h('input', {type: 'checkbox', checked: d.enabled, onchange: (e) => { d.enabled = e.target.checked; }}), 'Active'),
+    h('p', {class: 'err', role: 'alert'}, d.error),
+    h('div', {class: 'btns'},
+      h('button', {class: 'btn primary', type: 'submit'}, 'Save'),
+      h('button', {class: 'btn', type: 'button', onclick: () => { wDraft = null; render(); }}, 'Cancel'),
+      d.orig && h('button', {class: 'btn danger', type: 'button', onclick: deleteWatch}, 'Delete')));
+}
+
+function eventsCard() {
+  const rows = status.events.slice(0, 15);
+  return h('section', {class: 'card', 'aria-labelledby': 'h-act'},
+    h('div', {class: 'head'}, h('h2', {id: 'h-act'}, 'Recent activity'),
+      h('span', {}, h('span', {class: 'good', 'aria-live': 'polite'}, note.activity || ''), ' ',
+        h('button', {class: 'btn', onclick: async () => {
+          await api('POST', '/api/check-now', {}); note.activity = 'Checking…'; render();
+          setTimeout(async () => { await refresh(); note.activity = ''; render(); }, 2500);
+        }}, 'Check now'))),
+    rows.length ? h('div', {class: 'scroll'}, h('table', {},
+      h('thead', {}, h('tr', {}, ['When', 'Watch', 'What', 'Sent to'].map(t => h('th', {scope: 'col'}, t)))),
+      h('tbody', {}, rows.map(e => h('tr', {}, h('td', {}, ago(e.ts)), h('td', {}, e.watch),
+        h('td', {}, e.kind === 'update' ? 'Updated: ' + e.text : e.kind === 'alert' ? 'Check failing: ' + e.text : e.text),
+        h('td', {}, e.kind === 'baseline' ? '' : e.delivered + ' channel(s)'))))))
+      : h('p', {class: 'muted'}, 'Nothing yet. Activity shows up after the first check.'));
+}
+
+function watchesView() {
+  const list = config.watches.map(w => {
+    const [text, cls] = chipFor(w);
+    const live = status.watches.find(s => s.name === w.name) || {};
+    return h('button', {class: 'row', 'aria-pressed': String(!!wDraft && wDraft.orig === w.name), onclick: () => { wDraft = editWatch(w); note.watch = ''; render(); }},
+      tile(w.name),
+      h('span', {class: 'grow'}, h('strong', {}, w.name), h('span', {class: 'muted'}, sourceText(w)),
+        h('span', {class: 'muted'}, '→ ' + ((w.channels || []).join(', ') || 'no channel') + ' · checked ' + ago(live.last_check)),
+        live.last_error && h('span', {class: 'err'}, live.last_error)),
+      h('span', {class: 'chip ' + cls}, text));
+  });
+  return [
+    h('header', {class: 'head'}, h('div', {}, h('h1', {}, 'Watches'), h('p', {class: 'muted'}, 'Each watch tracks one app and tells your channels when it changes.')),
+      h('button', {class: 'btn primary', onclick: () => { wDraft = newWatch(); note.watch = ''; render(); }}, 'New watch')),
+    h('div', {class: 'cols'},
+      h('section', {class: 'list', 'aria-label': 'Your watches'},
+        h('p', {class: 'good', 'aria-live': 'polite'}, note.watch || ''),
+        list.length ? list : h('p', {class: 'muted'}, 'No watches yet. Add one to start.')),
+      wDraft && watchEditor()),
+    eventsCard(),
+  ];
+}
+
+// --------------------------------------------------------------- channels
+function newChannel() { return {orig: null, name: '', type: 'discord', values: defaults('discord'), error: '', result: ''}; }
+function defaults(type) { const v = {}; for (const f of schema.channels[type].fields) if (f.default != null) v[f.key] = f.default; return v; }
+function editChannel(name) { return {orig: name, name, type: config.channels[name].type, values: {...config.channels[name]}, error: '', result: ''}; }
+
+async function saveChannel(thenTest) {
+  const d = cDraft;
+  const next = structuredClone(config);
+  next.channels[d.name.trim()] = {...d.values, type: d.type};
+  try {
+    await pushConfig(next);
+    d.orig = d.name.trim(); d.values = {...config.channels[d.orig]}; d.error = '';
+    d.result = 'Saved.';
+    if (thenTest) {
+      const r = await api('POST', '/api/test-channel', {name: d.orig});
+      d.result = r.ok ? 'Saved. Test message sent. Check the channel.' : '';
+      d.error = r.ok ? '' : 'Saved, but the test failed: ' + r.error;
+    }
+  } catch (e) { d.error = e.message; d.result = ''; }
+  render();
+}
+async function deleteChannel() {
+  const used = config.watches.filter(w => (w.channels || []).includes(cDraft.orig)).map(w => w.name);
+  if (used.length && !confirm('"' + cDraft.orig + '" is used by ' + used.join(', ') + '. Remove it from those watches too?')) return;
+  if (!used.length && !confirm('Delete the channel "' + cDraft.orig + '"?')) return;
+  const next = structuredClone(config);
+  delete next.channels[cDraft.orig];
+  for (const w of next.watches) w.channels = (w.channels || []).filter(c => c !== cDraft.orig);
+  try { await pushConfig(next); cDraft = null; } catch (e) { cDraft.error = e.message; }
+  render();
+}
+
+function fieldInput(d, f) {
+  const v = d.values[f.key] ?? '';
+  const common = {value: String(v), placeholder: f.placeholder || ''};
+  if (f.options) return h('select', {value: String(v), onchange: (e) => { d.values[f.key] = e.target.value; }}, f.options.map(o => h('option', {value: o}, o)));
+  if (f.kind === 'int') return h('input', {...common, type: 'number', min: 1, max: 65535, oninput: (e) => { d.values[f.key] = e.target.value; }});
+  return h('input', {...common, type: f.secret ? 'password' : 'text', autocomplete: 'off', required: f.required, oninput: (e) => { d.values[f.key] = e.target.value; }});
+}
+
+function channelEditor() {
+  const d = cDraft, type = schema.channels[d.type];
+  return h('form', {class: 'card editor', onsubmit: (e) => { e.preventDefault(); saveChannel(false); }},
+    h('h2', {}, d.orig ? 'Edit ' + d.orig : 'New channel'),
+    !d.orig && h('label', {class: 'f'}, 'Type', h('select', {value: d.type, onchange: (e) => { d.type = e.target.value; d.values = defaults(d.type); render(); }},
+      Object.entries(schema.channels).map(([id, c]) => h('option', {value: id}, c.label)))),
+    h('label', {class: 'f'}, 'Name' + (d.orig ? '' : ' (letters, digits, - and _)'),
+      h('input', {type: 'text', value: d.name, disabled: !!d.orig, required: true, maxlength: 40, placeholder: d.type, oninput: (e) => { d.name = e.target.value; }})),
+    type.fields.map(f => h('label', {class: 'f'}, f.label + (f.required ? ' (required)' : ''), fieldInput(d, f),
+      f.secret && d.values[f.key] === schema.mask && h('span', {class: 'muted', style: 'font-weight:400'}, 'Saved. Leave as is to keep it, or type a new value.'))),
+    d.type === 'discord' && status.env_override && h('p', {class: 'banner'}, 'DISCORD_WEBHOOK_URL is set in the app settings, so it overrides the webhook above. Remove it there to use this one.'),
+    h('p', {class: 'good', 'aria-live': 'polite'}, d.result),
+    h('p', {class: 'err', role: 'alert'}, d.error),
+    h('div', {class: 'btns'},
+      h('button', {class: 'btn primary', type: 'submit'}, 'Save'),
+      h('button', {class: 'btn', type: 'button', onclick: () => saveChannel(true)}, 'Save and send test'),
+      h('button', {class: 'btn', type: 'button', onclick: () => { cDraft = null; render(); }}, 'Cancel'),
+      d.orig && h('button', {class: 'btn danger', type: 'button', onclick: deleteChannel}, 'Delete')));
+}
+
+function channelsView() {
+  const rows = Object.entries(config.channels).map(([name, ch]) => {
+    const missing = (schema.channels[ch.type] ? schema.channels[ch.type].fields : []).filter(f => f.required && (!ch[f.key] || ch[f.key] === 'PASTE_YOUR_WEBHOOK_URL_HERE'));
+    const used = config.watches.filter(w => (w.channels || []).includes(name)).length;
+    return h('button', {class: 'row', 'aria-pressed': String(!!cDraft && cDraft.orig === name), onclick: () => { cDraft = editChannel(name); render(); }},
+      tile(name),
+      h('span', {class: 'grow'}, h('strong', {}, name), h('span', {class: 'muted'}, typeLabel(ch.type) + ' · used by ' + used + ' watch' + (used === 1 ? '' : 'es'))),
+      h('span', {class: 'chip ' + (missing.length ? 'warn' : 'ok')}, missing.length ? 'Needs setup' : 'Ready'));
+  });
+  return [
+    h('header', {class: 'head'}, h('div', {}, h('h1', {}, 'Channels'), h('p', {class: 'muted'}, 'Set a channel up once, then pick it in any watch.')),
+      h('button', {class: 'btn primary', onclick: () => { cDraft = newChannel(); render(); }}, 'New channel')),
+    h('div', {class: 'cols'},
+      h('section', {class: 'list', 'aria-label': 'Your channels'}, rows.length ? rows : h('p', {class: 'muted'}, 'No channels yet.')),
+      cDraft && channelEditor()),
+  ];
+}
+
+// --------------------------------------------------------------- settings
+function settingsView() {
+  const d = {interval: config.interval_minutes, fails: config.alert_after_failures, first: !!config.notify_on_first_run, message: config.message || ''};
+  const result = h('p', {class: 'good', 'aria-live': 'polite'}, note.settings || '');
+  const err = h('p', {class: 'err', role: 'alert'});
+  return [
+    h('header', {class: 'head'}, h('div', {}, h('h1', {}, 'Settings'))),
+    h('form', {class: 'card', style: 'max-width:560px', onsubmit: async (e) => {
+      e.preventDefault();
+      const next = structuredClone(config);
+      Object.assign(next, {interval_minutes: Number(d.interval), alert_after_failures: Number(d.fails), notify_on_first_run: d.first, message: d.message});
+      try { await pushConfig(next); note.settings = 'Saved.'; err.textContent = ''; } catch (ex) { note.settings = ''; err.textContent = ex.message; }
+      render();
+    }},
+      h('label', {class: 'f'}, 'Check every (minutes)', h('input', {type: 'number', min: 1, max: 1440, value: String(d.interval), oninput: (e) => { d.interval = e.target.value; }})),
+      h('label', {class: 'f'}, 'Warn me after this many failed checks in a row', h('input', {type: 'number', min: 1, max: 100, value: String(d.fails), oninput: (e) => { d.fails = e.target.value; }})),
+      h('label', {class: 'f'}, 'Default message (variables {app} {old} {new})', h('textarea', {rows: 3, value: d.message, placeholder: '{app} was updated from {old} to {new}.', oninput: (e) => { d.message = e.target.value; }})),
+      h('label', {class: 'check'}, h('input', {type: 'checkbox', checked: d.first, onchange: (e) => { d.first = e.target.checked; }}), 'Send a message when a new watch starts'),
+      result, err,
+      h('div', {class: 'btns'}, h('button', {class: 'btn primary', type: 'submit'}, 'Save'))),
+  ];
+}
+
+// ------------------------------------------------------------------- core
+function render() {
+  const views = {watches: watchesView, channels: channelsView, settings: settingsView};
+  root.replaceChildren(shell(h('div', {style: 'display:contents'}, (views[route] || watchesView)())));
+}
+async function refresh() {
+  [config, status] = await Promise.all([api('GET', '/api/config'), api('GET', '/api/status')]);
+}
+async function start() {
+  schema = await api('GET', '/api/schema');
+  await refresh();
+  render();
+  clearInterval(timer);
+  timer = setInterval(async () => {   // keep status fresh, but never redraw while you are typing
+    try { await refresh(); if (!wDraft && !cDraft && route !== 'settings') render(); } catch (e) { /* login screen handles 401 */ }
+  }, 10000);
+}
+window.addEventListener('hashchange', () => { route = location.hash.replace('#/', '') || 'watches'; wDraft = cDraft = null; if (config) render(); });
+start().catch(() => showLogin());
+})();

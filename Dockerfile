@@ -13,4 +13,5 @@ COPY tnc/ /app/tnc/
 
 # Config and state live in the mounted /data folder, never in the image.
 VOLUME /data
+EXPOSE 8787
 CMD ["python", "-m", "tnc.watcher"]
