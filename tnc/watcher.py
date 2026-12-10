@@ -59,6 +59,30 @@ def source_steam(w):
         raise RuntimeError("no build ID in Steam response (status=%s)" % d.get("status"))
 
 
+# Dedicated-server app -> the game's app, where the patch notes are posted.
+NEWS_APP_FOR = {"4019830": "1374490"}  # RuneScape: Dragonwilds
+
+
+def latest_news(w):
+    """Title and URL of the newest Steam news post for the watch's game, or None.
+
+    Best effort: Steam does not expose a game version, but patch notes carry it in the title.
+    Any failure just means the message goes out without the extra line.
+    """
+    app = str(w.get("news_app_id") or NEWS_APP_FOR.get(str(w.get("app_id")), ""))
+    if w.get("source") != "steam" or not app:
+        return None
+    try:
+        base = os.environ.get("STEAM_NEWS_API", "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/")
+        d = get_json("%s?appid=%s&count=5&maxlength=1&format=json" % (base, urllib.parse.quote(app)))
+        items = d["appnews"]["newsitems"]
+        items = [i for i in items if i.get("feedname") == "steam_community_announcements"] or items
+        return (items[0]["title"], items[0]["url"]) if items else None
+    except Exception as e:
+        log("news lookup failed: %s" % e)
+        return None
+
+
 def _split_image(image):
     """'owner/name:tag' -> (registry, repo, tag). Docker Hub and ghcr.io only."""
     tag = "latest"
@@ -268,7 +292,11 @@ def check(cfg, state):
                 notify(cfg, w["channels"], "%s is being watched" % name, "Current: %s" % value)
         elif value != old:
             log("%s: %s -> %s" % (name, old, value))
-            sent = notify(cfg, w["channels"], "%s updated" % name, render(w.get("message") or default_tpl, w, old, value))
+            text = render(w.get("message") or default_tpl, w, old, value)
+            news = latest_news(w)
+            if news:
+                text += "\nLatest patch notes: %s\n%s" % news
+            sent = notify(cfg, w["channels"], "%s updated" % name, text)
             record(state, name, "update", "%s -> %s" % (old, value), sent)
             if sent or not w["channels"]:
                 st["value"] = value
