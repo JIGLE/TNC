@@ -179,14 +179,27 @@ class FilesTest(unittest.TestCase):
         self.assertEqual(icons.reapply(self.ix), [])
         self.assertIn("companion", icons.load_wanted())
 
-    def test_removing_a_custom_icon_takes_the_line_out_but_a_catalog_icon_stays(self):
-        icons.set_wanted("companion", "https://x.test/a.png", self.ix)
+    def test_removing_puts_back_whatever_icon_the_app_had_before(self):
+        mealie = "https://media.sys.truenas.net/apps/mealie/icons/icon.png"
+        icons.set_wanted("companion", "https://x.test/a.png", self.ix)   # had none
+        icons.set_wanted("mealie", "https://x.test/m.png", self.ix)      # had TrueNAS's own
+        icons.set_wanted("mealie", "https://x.test/m2.png", self.ix)     # changing it again keeps the first original
+        self.assertEqual(icons.load_originals(), {"companion": None, "mealie": mealie})
+        icons.set_wanted("companion", "", self.ix)
+        icons.set_wanted("mealie", "", self.ix)
+        self.assertEqual(self.shown("companion"), (None, None))
+        self.assertEqual(self.shown("mealie"), (mealie, mealie))
+        self.assertEqual((icons.load_wanted(), icons.load_originals()), ({}, {}))
+
+    def test_an_icon_set_by_an_older_version_is_removed_from_a_custom_app(self):
+        icons.apply("companion", "https://x.test/a.png", self.ix)
+        icons.save_wanted({"companion": "https://x.test/a.png"}, {})   # no record of an original
         icons.set_wanted("companion", "", self.ix)
         self.assertEqual(self.shown("companion"), (None, None))
-        self.assertEqual(icons.load_wanted(), {})
-        icons.set_wanted("mealie", "https://x.test/m.png", self.ix)
-        icons.set_wanted("mealie", "", self.ix)
-        self.assertEqual(self.shown("mealie")[0], "https://x.test/m.png")  # TrueNAS restores its own on update
+
+    def test_removing_never_deletes_an_icon_we_did_not_set(self):
+        icons.set_wanted("mealie", "", self.ix)   # not managed, nothing recorded
+        self.assertEqual(self.shown("mealie")[0], "https://media.sys.truenas.net/apps/mealie/icons/icon.png")
 
     def test_list_apps_reports_state(self):
         icons.set_wanted("companion", "https://x.test/a.png", self.ix)

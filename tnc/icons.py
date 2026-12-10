@@ -329,18 +329,28 @@ def apply(name, url, ix=None):
 
 
 # ---------------------------------------------------------- what we manage
-def load_wanted():
+def _load_store():
     data = watcher.load_json(wanted_path(), {})
-    icons = data.get("icons") if isinstance(data, dict) else None
+    return data if isinstance(data, dict) else {}
+
+
+def load_wanted():
+    icons = _load_store().get("icons")
     return {k: v for k, v in (icons or {}).items() if APP_RE.match(str(k)) and valid_icon(v)}
 
 
-def save_wanted(icons):
+def load_originals():
+    """What each managed app's icon was before we first changed it (None = it had none)."""
+    originals = _load_store().get("originals")
+    return originals if isinstance(originals, dict) else {}
+
+
+def save_wanted(icons, originals=None):
     path = wanted_path()
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
-        json.dump({"icons": icons}, f, indent=2)
+        json.dump({"icons": icons, "originals": load_originals() if originals is None else originals}, f, indent=2)
     os.replace(tmp, path)
 
 
@@ -367,19 +377,30 @@ def list_apps(ix=None):
 
 
 def set_wanted(name, url, ix=None):
-    """Remember the icon for an app and apply it now. url '' or None stops managing it."""
+    """Remember the icon for an app and apply it now.
+
+    url '' or None stops managing the app and puts back the icon it had before we touched it.
+    """
     if not APP_RE.match(name):
         raise ValueError("bad app name")
-    wanted = load_wanted()
+    wanted, originals = load_wanted(), load_originals()
+    own, _ = current(name, ix)
     if url:
+        if name not in wanted and name not in originals:
+            originals[name] = own if isinstance(own, str) else None  # first change: remember what was there
         changed = apply(name, url, ix)
         wanted[name] = url
     else:
         wanted.pop(name, None)
-        own, _ = current(name, ix)
-        # Only a custom app's icon is ours to take away: a catalog app's own icon would be lost for good.
-        changed = apply(name, None, ix) if isinstance(own, str) and is_custom(_read(per_app_path(name, ix))) else []
-    save_wanted(wanted)
+        if name in originals:
+            before = originals.pop(name)
+            changed = apply(name, before if isinstance(before, str) and valid_icon(before) else None, ix) \
+                if isinstance(own, str) or before else []
+        elif isinstance(own, str) and is_custom(_read(per_app_path(name, ix))):
+            changed = apply(name, None, ix)  # set by an older version, which kept no record: a custom app had none
+        else:
+            changed = []
+    save_wanted(wanted, originals)
     return changed
 
 
