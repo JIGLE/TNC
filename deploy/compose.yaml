@@ -20,6 +20,8 @@ services:
       - tnc-data:/data
       # Optional, for the Icons page. Lets Companion edit TrueNAS's app files (see the README):
       # - /mnt/.ix-apps:/ixapps
+      # Optional, to show which build the game server runs (see the README):
+      # - /mnt/yourpool/apps/dragonwilds:/server:ro
 
 volumes:
   tnc-data:

@@ -109,6 +109,10 @@ def clean_config(new, old):
                 built[f["key"]] = value if f["kind"] == "int" else str(value).strip()
         if w.get("message"):
             built["message"] = str(w["message"])[:1000]
+        if kind == "steam" and w.get("manifest_path"):
+            built["manifest_path"] = str(w["manifest_path"]).strip()[:300]
+        if kind == "steam" and w.get("news_app_id") not in (None, ""):
+            built["news_app_id"] = str(w["news_app_id"]).strip()[:20]
         out["watches"].append(built)
     names = [w["name"] for w in out["watches"]]
     if len(names) != len(set(names)):
@@ -323,7 +327,8 @@ class Server(ThreadingHTTPServer):
             st = state.get(w["name"], {})
             watches.append({"name": w["name"], "enabled": w.get("enabled", True), "value": st.get("value"),
                             "failures": st.get("failures", 0), "last_check": st.get("last_check"),
-                            "last_error": st.get("last_error"), "last_change": st.get("last_change")})
+                            "last_error": st.get("last_error"), "last_change": st.get("last_change"),
+                            "running": watcher.running_build(w) if w.get("manifest_path") else None})
         return {"problems": self.runner.problems, "watches": watches, "events": state.get("_events", []),
                 "env_override": bool(os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
                                      and os.environ.get("DISCORD_WEBHOOK_URL", "").strip() != watcher.PLACEHOLDER),
