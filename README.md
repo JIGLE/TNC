@@ -65,4 +65,5 @@ Pushes to `main` build and publish the image through GitHub Actions. Pull reques
 
 ## Notes
 - Keep `config.json` private. It holds webhook URLs and tokens, and is git-ignored.
+- Steam has no game version, so update messages for a Steam watch end with the title and link of the game's latest Steam news post (usually the patch notes). It is built in for Dragonwilds; for another game set `news_app_id` on the watch. If the lookup fails the message goes out without it.
 - The Steam build ID changes when the developer publishes, which can be before your container has restarted onto it.

@@ -13,11 +13,18 @@ class Mock(BaseHTTPRequestHandler):
 
     build = "100"
     posts = []
+    news = True
 
     def log_message(self, *a):
         pass
 
     def do_GET(self):
+        if self.path.startswith("/news"):
+            items = [{"title": "Update 1.1: Luminance", "url": "http://x/n", "feedname": "steam_community_announcements"}]
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps({"appnews": {"newsitems": items if Mock.news else []}}).encode())
+            return
         if Mock.build == "FAIL":
             self.send_response(500)
             self.end_headers()
@@ -47,7 +54,8 @@ class WatcherTest(unittest.TestCase):
         cls.srv.shutdown()
 
     def setUp(self):
-        Mock.build, Mock.posts = "100", []
+        Mock.build, Mock.posts, Mock.news = "100", [], True
+        os.environ["STEAM_NEWS_API"] = self.url + "/news"
         self.state = {}
         self.cfg = {
             "alert_after_failures": 2,
@@ -119,6 +127,27 @@ class WatcherTest(unittest.TestCase):
         Mock.build = "101"
         self.run_check()
         self.assertEqual(Mock.posts[0]["embeds"][0]["description"], "srv: 100 -> 101")
+
+    def test_update_adds_latest_patch_notes_when_configured(self):
+        self.cfg["watches"][0]["news_app_id"] = 2
+        self.run_check()
+        Mock.build = "101"
+        self.run_check()
+        text = Mock.posts[0]["embeds"][0]["description"]
+        self.assertIn("Latest patch notes: Update 1.1: Luminance", text)
+        self.assertIn("http://x/n", text)
+
+    def test_no_news_or_no_news_app_leaves_message_alone(self):
+        for news_app, has_news in ((None, True), (2, False)):
+            Mock.posts, Mock.news, Mock.build = [], has_news, "100"
+            self.state = {}
+            self.cfg["watches"][0].pop("news_app_id", None)
+            if news_app:
+                self.cfg["watches"][0]["news_app_id"] = news_app
+            self.run_check()
+            Mock.build = "101"
+            self.run_check()
+            self.assertNotIn("patch notes", Mock.posts[0]["embeds"][0]["description"])
 
     def test_disabled_watch_is_skipped(self):
         self.cfg["watches"][0]["enabled"] = False
