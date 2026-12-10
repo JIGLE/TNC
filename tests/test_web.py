@@ -7,7 +7,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-from tnc import watcher, web
+from tnc import icons, watcher, web
 
 
 class FakeRunner:
@@ -240,6 +240,49 @@ class WebTest(unittest.TestCase):
         first = web.Auth().password
         self.assertEqual(web.Auth().password, first)
         self.assertEqual(oct(os.stat(os.path.join(self.dir.name, "auth.json")).st_mode & 0o777), "0o600")
+
+    # ---- icons
+    def with_ix(self):
+        ix = os.path.join(self.dir.name, "ix")
+        os.makedirs(os.path.join(ix, "app_configs", "companion"))
+        with open(os.path.join(ix, "app_configs", "companion", "metadata.yaml"), "w") as f:
+            f.write("custom_app: true\nhuman_version: 1\nmetadata:\n  title: Custom App\n  version: 1.0.0\nversion: 1.0.0\n")
+        old = icons.IX_PATH
+        icons.IX_PATH = ix
+        self.addCleanup(setattr, icons, "IX_PATH", old)
+        return ix
+
+    def test_icons_page_explains_a_missing_mount(self):
+        self.login()
+        icons.IX_PATH = os.path.join(self.dir.name, "nowhere")
+        status, body, _ = self.call("GET", "/api/icons")
+        self.assertEqual((status, body["available"]), (200, False))
+        self.assertEqual(self.call("PUT", "/api/icons", {"name": "companion", "icon": "https://x.test/a.png"})[0], 400)
+
+    def test_icons_can_be_set_listed_and_removed(self):
+        ix = self.with_ix()
+        self.login()
+        status, body, _ = self.call("PUT", "/api/icons", {"name": "companion", "icon": "https://x.test/a.png"})
+        self.assertEqual((status, body["ok"]), (200, True))
+        with open(os.path.join(ix, "app_configs", "companion", "metadata.yaml")) as f:
+            self.assertIn("  icon: 'https://x.test/a.png'\n", f.read())
+        apps = self.call("GET", "/api/icons")[1]["apps"]
+        self.assertEqual([(a["name"], a["icon"], a["applied"]) for a in apps], [("companion", "https://x.test/a.png", True)])
+        self.assertEqual(self.call("PUT", "/api/icons", {"name": "companion", "icon": ""})[0], 200)
+        self.assertIsNone(self.call("GET", "/api/icons")[1]["apps"][0]["icon"])
+
+    def test_icons_reject_bad_input_and_need_the_csrf_header(self):
+        self.with_ix()
+        self.login()
+        for bad in ({"name": "companion", "icon": "file:///etc/passwd"}, {"name": "../x", "icon": "https://x.test/a.png"},
+                    {"name": "missing", "icon": "https://x.test/a.png"}):
+            self.assertEqual(self.call("PUT", "/api/icons", bad)[0], 400)
+        self.assertEqual(self.call("PUT", "/api/icons", {"name": "companion", "icon": "https://x.test/a.png"}, header=False)[0], 403)
+
+    def test_page_allows_icon_previews_but_still_no_scripts_from_elsewhere(self):
+        csp = self.call("GET", "/")[2].getheader("Content-Security-Policy")
+        self.assertIn("img-src https: http:", csp)
+        self.assertIn("script-src 'self'", csp)
 
 
 class ChannelTest(unittest.TestCase):

@@ -463,10 +463,11 @@ def main():
                 return
             time.sleep(max(60, int(cfg.get("interval_minutes", 15)) * 60))
 
-    from tnc import web  # imported here so the headless modes need nothing from it
+    from tnc import icons, web  # imported here so the headless modes need nothing from them
 
     runner = Runner()
     runner.start()
+    icons.Keeper().start()  # does nothing unless TrueNAS's app storage is mounted and icons are set
     web.serve(runner)
 
 

@@ -18,6 +18,8 @@ services:
       # TNC_PASSWORD: "choose-a-password"
     volumes:
       - tnc-data:/data
+      # Optional, for the Icons page. Lets Companion edit TrueNAS's app files (see the README):
+      # - /mnt/.ix-apps:/ixapps
 
 volumes:
   tnc-data:
