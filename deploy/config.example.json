@@ -2,7 +2,7 @@
   "interval_minutes": 15,
   "alert_after_failures": 3,
   "notify_on_first_run": false,
-  "message": "{app} was updated from {old} to {new}. Expect a short downtime while it restarts.",
+  "_message": "Optional. Leave out for the default. Variables: {app} {old} {new} {notes}",
 
   "channels": {
     "discord": {

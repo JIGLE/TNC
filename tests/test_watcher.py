@@ -20,7 +20,8 @@ class Mock(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path.startswith("/news"):
-            items = [{"title": "Update 1.1: Luminance", "url": "http://x/n", "feedname": "steam_community_announcements"}]
+            body = "[h2]Hi[/h2][img]http://x/i.png[/img]\\n[list][*]New region: the Ashenfall wastes[*]Fixed a crash when [b]crafting[/b] bows[/list] https://x/more"
+            items = [{"title": "Update 1.1: Luminance", "url": "http://x/n", "feedname": "steam_community_announcements", "contents": body}]
             self.send_response(200)
             self.end_headers()
             self.wfile.write(json.dumps({"appnews": {"newsitems": items if Mock.news else []}}).encode())
@@ -134,8 +135,25 @@ class WatcherTest(unittest.TestCase):
         Mock.build = "101"
         self.run_check()
         text = Mock.posts[0]["embeds"][0]["description"]
-        self.assertIn("Latest patch notes: Update 1.1: Luminance", text)
-        self.assertIn("http://x/n", text)
+        self.assertTrue(text.startswith("**srv has updated.**\n[Update 1.1: Luminance](http://x/n)\n"))
+        self.assertIn("> New region: the Ashenfall wastes\n> Fixed a crash when crafting bows\n", text)
+        self.assertNotIn("[", text.split("\n", 2)[2])
+        self.assertTrue(text.endswith("-# Server build 100 \u2192 101"))
+
+    def test_custom_message_without_notes_placeholder_gets_notes_appended(self):
+        self.cfg["watches"][0]["news_app_id"] = 2
+        self.cfg["watches"][0]["message"] = "{app}: {old} -> {new}"
+        self.run_check()
+        Mock.build = "101"
+        self.run_check()
+        text = Mock.posts[0]["embeds"][0]["description"]
+        self.assertTrue(text.startswith("srv: 100 -> 101\n[Update 1.1: Luminance]"))
+
+    def test_clean_notes_strips_markup_and_limits(self):
+        lines = watcher.clean_notes("[b]Hi[/b]\n[url=http://a]A very long patch line " + "word " * 60 + "[/url]\nsecond real line here\nthird real line here")
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(lines[0].endswith("...") and len(lines[0]) <= 143)
+        self.assertEqual(lines[1], "second real line here")
 
     def test_no_news_or_no_news_app_leaves_message_alone(self):
         for news_app, has_news in ((None, True), (2, False)):
@@ -147,7 +165,8 @@ class WatcherTest(unittest.TestCase):
             self.run_check()
             Mock.build = "101"
             self.run_check()
-            self.assertNotIn("patch notes", Mock.posts[0]["embeds"][0]["description"])
+            text = Mock.posts[0]["embeds"][0]["description"]
+            self.assertEqual(text, "**srv has updated.**\n-# Server build 100 \u2192 101")
 
     def test_disabled_watch_is_skipped(self):
         self.cfg["watches"][0]["enabled"] = False

@@ -63,21 +63,45 @@ def source_steam(w):
 NEWS_APP_FOR = {"4019830": "1374490"}  # RuneScape: Dragonwilds
 
 
+def clean_notes(text, max_lines=2, max_len=140):
+    """Turn a Steam news body (BBCode / light markup) into up to two short plain lines."""
+    text = re.sub(r"\[img\].*?\[/img\]|\[previewyoutube[^\]]*\].*?\[/previewyoutube\]", " ", text, flags=re.S | re.I)
+    text = re.sub(r"\[url=[^\]]*\](.*?)\[/url\]", r"\1", text, flags=re.S | re.I)
+    text = re.sub(r"\[/?[a-z0-9*]+(?:=[^\]]*)?\]", "\n", text, flags=re.I)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = re.sub(r"https?://\S+", "", text)
+    out = []
+    for line in text.splitlines():
+        line = re.sub(r"[#*_`>]+", "", line)
+        line = re.sub(r"\s+", " ", line).strip(" -:|")
+        if len(line) < 12:  # skips stray bullets and one-word headings
+            continue
+        if len(line) > max_len:
+            line = line[:max_len].rsplit(" ", 1)[0].rstrip(",;:") + "..."
+        out.append(line)
+        if len(out) == max_lines:
+            break
+    return out
+
+
 def latest_news(w):
-    """Title and URL of the newest Steam news post for the watch's game, or None.
+    """Newest Steam news post for the watch's game: {title, url, lines}, or None.
 
     Best effort: Steam does not expose a game version, but patch notes carry it in the title.
-    Any failure just means the message goes out without the extra line.
+    Any failure just means the message goes out without the extra part.
     """
     app = str(w.get("news_app_id") or NEWS_APP_FOR.get(str(w.get("app_id")), ""))
     if w.get("source") != "steam" or not app:
         return None
     try:
         base = os.environ.get("STEAM_NEWS_API", "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/")
-        d = get_json("%s?appid=%s&count=5&maxlength=1&format=json" % (base, urllib.parse.quote(app)))
+        d = get_json("%s?appid=%s&count=5&maxlength=1500&format=json" % (base, urllib.parse.quote(app)))
         items = d["appnews"]["newsitems"]
         items = [i for i in items if i.get("feedname") == "steam_community_announcements"] or items
-        return (items[0]["title"], items[0]["url"]) if items else None
+        if not items:
+            return None
+        i = items[0]
+        return {"title": i["title"], "url": i["url"], "lines": clean_notes(i.get("contents") or "")}
     except Exception as e:
         log("news lookup failed: %s" % e)
         return None
@@ -246,8 +270,21 @@ def notify(cfg, names, title, text):
 
 
 # ------------------------------------------------------------------- core
-def render(template, w, old, new):
-    return (template.replace("{app}", w["name"]).replace("{old}", str(old)).replace("{new}", str(new)))
+DEFAULT_MESSAGE = "**{app} has updated.**\n{notes}\n-# Server build {old} \u2192 {new}"
+
+
+def format_notes(news):
+    """Markdown for the {notes} placeholder: a linked title and one or two summary lines."""
+    if not news:
+        return ""
+    out = ["[%s](%s)" % (news["title"], news["url"])]
+    out += ["> " + line for line in news["lines"]]
+    return "\n".join(out)
+
+
+def render(template, w, old, new, notes=""):
+    text = template.replace("{app}", w["name"]).replace("{old}", str(old)).replace("{new}", str(new))
+    return text.replace("{notes}", notes)
 
 
 def record(state, watch, kind, text, delivered):
@@ -258,7 +295,7 @@ def record(state, watch, kind, text, delivered):
 
 
 def check(cfg, state):
-    default_tpl = cfg.get("message") or "{app} was updated from {old} to {new}."
+    default_tpl = cfg.get("message") or DEFAULT_MESSAGE
     fail_after = int(cfg.get("alert_after_failures", 3))
     for w in cfg["watches"]:
         if not w.get("enabled", True):
@@ -292,10 +329,13 @@ def check(cfg, state):
                 notify(cfg, w["channels"], "%s is being watched" % name, "Current: %s" % value)
         elif value != old:
             log("%s: %s -> %s" % (name, old, value))
-            text = render(w.get("message") or default_tpl, w, old, value)
+            tpl = w.get("message") or default_tpl
             news = latest_news(w)
-            if news:
-                text += "\nLatest patch notes: %s\n%s" % news
+            notes = format_notes(news)
+            text = render(tpl, w, old, value, notes)
+            if notes and "{notes}" not in tpl:  # custom message without {notes}: keep it, add notes after
+                text += "\n" + notes
+            text = re.sub(r"\n{3,}", "\n\n", text).replace("\n\n-#", "\n-#").strip()
             sent = notify(cfg, w["channels"], "%s updated" % name, text)
             record(state, name, "update", "%s -> %s" % (old, value), sent)
             if sent or not w["channels"]:
@@ -360,7 +400,6 @@ def starter_config():
         "interval_minutes": 15,
         "alert_after_failures": 3,
         "notify_on_first_run": False,
-        "message": "{app} was updated from build {old} to {new}. Expect a short downtime while it restarts.",
         "channels": {"discord": {"type": "discord", "webhook_url": webhook, "username": "Dragonwilds Server"}},
         "watches": [{"name": "dragonwilds-server", "source": "steam", "app_id": 4019830, "channels": ["discord"]}],
     }
