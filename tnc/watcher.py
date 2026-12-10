@@ -18,6 +18,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from tnc import truenas
+
 CONFIG_PATH = os.environ.get("CONFIG_PATH", "/data/config.json")
 STATE_PATH = os.environ.get("STATE_PATH", "/data/state.json")
 TIMEOUT = 20
@@ -313,6 +315,72 @@ def render(template, w, old, new, notes="", running=""):
     return text.replace("{notes}", notes).replace("{running}", running)
 
 
+RESTART_DEFAULT_DELAY = 15  # minutes
+
+
+def restart_delay(w):
+    try:
+        return max(0, int(w.get("restart_delay_minutes", RESTART_DEFAULT_DELAY)))
+    except (TypeError, ValueError):
+        return RESTART_DEFAULT_DELAY
+
+
+def schedule_restart(cfg, w, st, build, now=None):
+    """After an update: plan a restart of the watch's TrueNAS app. Returns a note for the message, or ''."""
+    app = w.get("restart_app")
+    if not app:
+        return ""
+    if not truenas.configured(cfg):
+        log("%s: restart_app is set but the TrueNAS address and API key are not" % w["name"])
+        return ""
+    delay = restart_delay(w)
+    st["restart_due"] = {"build": str(build), "at": int((time.time() if now is None else now) + delay * 60)}
+    return "\n-# Restarting %s automatically in %d minutes to apply it." % (app, delay) if delay else \
+           "\n-# Restarting %s automatically to apply it." % app
+
+
+def process_restarts(cfg, state, now=None):
+    """Restart apps whose delay has passed. At most once per build, and never if already on it."""
+    now = time.time() if now is None else now
+    for w in cfg["watches"]:
+        st = state.get(w["name"]) or {}
+        due = st.get("restart_due")
+        if not due or now < due["at"] or not w.get("restart_app"):
+            continue
+        app, build = w["restart_app"], due["build"]
+        st.pop("restart_due", None)
+        if st.get("restart_attempted") == build:
+            continue
+        running = running_build(w)
+        if running == build:
+            log("%s: already running build %s, no restart needed" % (w["name"], build))
+            continue
+        st["restart_attempted"] = build  # recorded first: a crash must never cause a restart loop
+        try:
+            save_state(state)
+        except OSError as e:
+            log("could not save state before restarting: %s" % e)
+        try:
+            truenas.restart_app(cfg, app)
+        except Exception as e:
+            text = "Could not restart %s for build %s: %s" % (app, build, e)
+            log(text)
+            sent = notify(cfg, w["channels"], "%s: restart failed" % w["name"], text)
+            record(state, w["name"], "alert", text, sent)
+            continue
+        text = "Restarting %s now to apply build %s." % (app, build)
+        log(text)
+        sent = notify(cfg, w["channels"], "%s: restarting" % w["name"], text)
+        record(state, w["name"], "restart", text, sent)
+
+
+def next_restart_seconds(state, now=None):
+    """Seconds until the nearest planned restart, or None."""
+    now = time.time() if now is None else now
+    dues = [v["restart_due"]["at"] for k, v in state.items() if isinstance(v, dict) and v.get("restart_due")]
+    return max(5, min(dues) - now) if dues else None
+
+
 def record(state, watch, kind, text, delivered):
     """Keep the last 50 things that happened, newest first, for the UI."""
     events = state.setdefault("_events", [])
@@ -362,6 +430,8 @@ def check(cfg, state):
             if notes and "{notes}" not in tpl:  # custom message without {notes}: keep it, add notes after
                 text += "\n" + notes
             text = re.sub(r"\n{3,}", "\n\n", text).replace("\n\n-#", "\n-#").strip()
+            restart_note = schedule_restart(cfg, w, st, value)
+            text += restart_note
             sent = notify(cfg, w["channels"], "%s updated" % name, text)
             record(state, name, "update", "%s -> %s" % (old, value), sent)
             if sent or not w["channels"]:
@@ -381,6 +451,7 @@ def check(cfg, state):
                 record(state, name, "applied", text, sent)
                 if sent or not w["channels"]:
                     st.pop("awaiting_restart", None)
+    process_restarts(cfg, state)
 
 
 def load_json(path, default):
@@ -423,6 +494,8 @@ def validate(cfg):
             for key in SOURCE_REQUIRED[kind]:
                 if not w.get(key):
                     problems.append("watch %r is missing %r" % (w.get("name"), key))
+        if w.get("restart_app") and w.get("source") != "steam":
+            problems.append("watch %r: restart_app only works on a Steam watch" % w.get("name"))
         for c in w.get("channels", []):
             if c not in cfg.get("channels", {}):
                 problems.append("watch %r uses undefined channel %r" % (w.get("name"), c))
@@ -536,6 +609,9 @@ class Runner(threading.Thread):
                     check(cfg, state)
                     save_state(state)
                     interval = max(60, int(cfg.get("interval_minutes", 15)) * 60)
+                    due = next_restart_seconds(state)
+                    if due is not None:
+                        interval = min(interval, due)
             except Exception as e:  # never let the thread die
                 self.problems = ["internal error: %s" % e]
                 log("unexpected error: %s" % e)
@@ -564,7 +640,9 @@ def main():
             save_state(state)
             if once:
                 return
-            time.sleep(max(60, int(cfg.get("interval_minutes", 15)) * 60))
+            wait = max(60, int(cfg.get("interval_minutes", 15)) * 60)
+            due = next_restart_seconds(state)
+            time.sleep(wait if due is None else min(wait, due))
 
     from tnc import icons, web  # imported here so the headless modes need nothing from them
 

@@ -13,7 +13,7 @@ import secrets
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from tnc import icons, watcher
+from tnc import icons, truenas, watcher
 
 MASK = "********"
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
@@ -36,6 +36,9 @@ def mask_config(cfg):
         for key in secret_keys(ch.get("type")) if ch.get("type") in watcher.CHANNEL_SCHEMA else ():
             if ch.get(key):
                 ch[key] = MASK
+    t = out.get("truenas")
+    if t and t.get("api_key"):
+        t["api_key"] = MASK
     return out
 
 
@@ -109,11 +112,27 @@ def clean_config(new, old):
                 built[f["key"]] = value if f["kind"] == "int" else str(value).strip()
         if w.get("message"):
             built["message"] = str(w["message"])[:1000]
+        if kind == "steam" and w.get("restart_app"):
+            built["restart_app"] = str(w["restart_app"]).strip()[:100]
+            try:
+                built["restart_delay_minutes"] = _int(w.get("restart_delay_minutes", 15), "restart delay", 0, 1440)
+            except ValueError as e:
+                problems.append(str(e))
         if kind == "steam" and w.get("manifest_path"):
             built["manifest_path"] = str(w["manifest_path"]).strip()[:300]
         if kind == "steam" and w.get("news_app_id") not in (None, ""):
             built["news_app_id"] = str(w["news_app_id"]).strip()[:20]
         out["watches"].append(built)
+    nt = new.get("truenas") if isinstance(new.get("truenas"), dict) else {}
+    ot = old.get("truenas") if isinstance(old.get("truenas"), dict) else {}
+    url = str(nt.get("url") or "").strip()[:200]
+    key = ot.get("api_key", "") if nt.get("api_key") == MASK else str(nt.get("api_key") or "").strip()[:500]
+    if url and not re.match(r"^(https?|wss?)://", url):
+        problems.append("TrueNAS address must start with http:// or https://")
+    if url or key:
+        out["truenas"] = {"url": url, "verify_tls": bool(nt.get("verify_tls", False))}
+        if key:
+            out["truenas"]["api_key"] = key
     names = [w["name"] for w in out["watches"]]
     if len(names) != len(set(names)):
         problems.append("two watches have the same name")
@@ -286,6 +305,17 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._json(200, {"ok": False, "error": scrub(str(e), ch)})
             return self._json(200, {"ok": True})
+        if path == "/api/test-truenas" and method == "POST":
+            cfg, _ = watcher.read_config()
+            app = str(body.get("app") or "").strip()
+            try:
+                if app:
+                    return self._json(200, {"ok": True, "message": "App %r is %s." % (app, truenas.app_state(cfg or {}, app))})
+                with truenas.Client(cfg or {}):
+                    pass
+                return self._json(200, {"ok": True, "message": "Connected and logged in."})
+            except Exception as e:
+                return self._json(200, {"ok": False, "error": str(e)})
         if path == "/api/icons/find" and method == "POST":
             page = str(body.get("url") or "").strip()
             if not icons.URL_RE.match(page):
