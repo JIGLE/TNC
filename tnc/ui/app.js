@@ -3,7 +3,8 @@
 const root = document.getElementById('app');
 let schema = null, config = null, status = null;
 let route = (location.hash.replace('#/', '') || 'watches');
-let wDraft = null, cDraft = null;   // the open editor, or null
+let wDraft = null, cDraft = null, iDraft = null;   // the open editor, or null
+let icons = null, iLoading = false;               // /api/icons, loaded when the Icons page opens
 let note = {};                      // short messages: {watch, channel, settings, activity}
 let timer = null;
 
@@ -94,7 +95,7 @@ function shell(content) {
     h('nav', {class: 'side', 'aria-label': 'Companion'},
       h('div', {class: 'brand'}, h('span', {class: 'logo', 'aria-hidden': 'true'}, 'C'),
         h('div', {}, h('strong', {}, 'Companion'), h('div', {class: 'muted'}, 'for TrueNAS SCALE'))),
-      h('div', {class: 'nav'}, link('watches', 'Watches'), link('channels', 'Channels'), link('settings', 'Settings')),
+      h('div', {class: 'nav'}, link('watches', 'Watches'), link('channels', 'Channels'), link('icons', 'Icons'), link('settings', 'Settings')),
       h('div', {class: 'foot'},
         h('div', {}, h('span', {class: 'dot' + (paused ? ' warn' : '')}), paused ? 'Watcher paused' : 'Watcher running'),
         h('button', {class: 'btn', onclick: async () => { await api('POST', '/api/logout', {}); showLogin(); }}, 'Log out'))),
@@ -293,6 +294,81 @@ function channelsView() {
   ];
 }
 
+// ------------------------------------------------------------------ icons
+async function loadIcons() {
+  iLoading = true;
+  try { icons = await api('GET', '/api/icons'); } catch (e) { icons = {available: false, path: '', apps: [], error: e.message}; }
+  iLoading = false;
+  if (route === 'icons' && !iDraft) render();
+}
+function iconTile(a) {
+  if (!a.icon) return tile(a.name);
+  const img = h('img', {class: 'ico', src: a.icon, alt: '', referrerpolicy: 'no-referrer', loading: 'lazy'});
+  img.addEventListener('error', () => img.replaceWith(tile(a.name)));
+  return img;
+}
+function iconChip(a) {
+  if (a.wanted) return a.applied ? ['Kept in place', 'ok'] : ['Restoring…', 'warn'];
+  return a.icon ? ['Has an icon', ''] : ['Default icon', ''];
+}
+async function saveIcon(clear) {
+  const d = iDraft;
+  try {
+    await api('PUT', '/api/icons', {name: d.name, icon: clear ? '' : d.url.trim()});
+    d.error = ''; d.result = clear ? 'Removed.' : 'Saved. Reload the TrueNAS Apps page to see it.';
+    if (clear) d.url = '';
+    await loadIcons();
+  } catch (e) { d.error = e.message; d.result = ''; }
+  render();
+}
+function iconEditor() {
+  const d = iDraft, a = icons.apps.find(x => x.name === d.name) || {};
+  const img = h('img', {class: 'ico big', alt: 'Preview', referrerpolicy: 'no-referrer'});
+  const prev = h('div', {class: 'preview'}, img, h('span', {class: 'muted'}, 'Preview. If it stays empty, the link is not an image.'));
+  const showPreview = () => {   // updated in place, so typing is never interrupted by a redraw
+    const ok = /^https?:\/\/\S+$/.test(d.url.trim());
+    prev.style.cssText = ok ? '' : 'display:none';
+    if (ok) img.src = d.url.trim();
+  };
+  showPreview();
+  return h('form', {class: 'card editor', onsubmit: (e) => { e.preventDefault(); saveIcon(false); }},
+    h('h2', {}, 'Icon for ' + (a.title || d.name)),
+    h('label', {class: 'f'}, 'Image address (a link to a PNG, SVG or WebP)',
+      h('input', {type: 'text', value: d.url, required: true, placeholder: 'https://…/icon.png', autocomplete: 'off',
+        oninput: (e) => { d.url = e.target.value; showPreview(); }})),
+    prev,
+    !a.custom && h('p', {class: 'muted'}, 'This is a catalog app. TrueNAS resets its icon when it updates the app, and Companion puts yours back.'),
+    h('p', {class: 'good', 'aria-live': 'polite'}, d.result),
+    h('p', {class: 'err', role: 'alert'}, d.error),
+    h('div', {class: 'btns'},
+      h('button', {class: 'btn primary', type: 'submit'}, 'Save'),
+      h('button', {class: 'btn', type: 'button', onclick: () => { iDraft = null; render(); }}, 'Close'),
+      (a.wanted || a.custom && a.icon) && h('button', {class: 'btn danger', type: 'button', onclick: () => saveIcon(true)},
+        a.custom ? 'Remove icon' : 'Stop managing')));
+}
+function iconsView() {
+  const head = h('header', {class: 'head'}, h('div', {}, h('h1', {}, 'Icons'),
+    h('p', {class: 'muted'}, 'Give any app an icon in the TrueNAS Apps list. Companion puts it back if TrueNAS removes it.')));
+  if (!icons) { if (!iLoading) loadIcons(); return [head, h('p', {class: 'muted'}, 'Loading…')]; }
+  if (!icons.available) return [head, h('section', {class: 'card', style: 'max-width:640px'},
+    h('h2', {}, 'One more step to turn this on'),
+    h('p', {}, 'Icons live in TrueNAS’s own app storage, so Companion needs to see it. In TrueNAS, open this app, choose Edit, and add this line under volumes:'),
+    h('pre', {class: 'code'}, '- /mnt/.ix-apps:/ixapps'),
+    h('p', {class: 'muted'}, 'Save, and the app restarts. This lets Companion edit TrueNAS’s app files, so only do it if you want this feature. Before every change it keeps a copy of the file in its data folder.'),
+    icons.error && h('p', {class: 'err'}, icons.error))];
+  const rows = icons.apps.map(a => {
+    const [text, cls] = iconChip(a);
+    return h('button', {class: 'row', 'aria-pressed': String(!!iDraft && iDraft.name === a.name),
+      onclick: () => { iDraft = {name: a.name, url: a.wanted || a.icon || '', error: '', result: ''}; render(); }},
+      iconTile(a),
+      h('span', {class: 'grow'}, h('strong', {}, a.title), h('span', {class: 'muted'}, a.name + (a.custom ? ' · custom app' : ' · catalog app'))),
+      h('span', {class: 'chip ' + cls}, text));
+  });
+  return [head, h('div', {class: 'cols'},
+    h('section', {class: 'list', 'aria-label': 'Your apps'}, rows.length ? rows : h('p', {class: 'muted'}, 'No apps found.')),
+    iDraft && iconEditor())];
+}
+
 // --------------------------------------------------------------- settings
 function settingsView() {
   const d = {interval: config.interval_minutes, fails: config.alert_after_failures, first: !!config.notify_on_first_run, message: config.message || ''};
@@ -318,7 +394,7 @@ function settingsView() {
 
 // ------------------------------------------------------------------- core
 function render() {
-  const views = {watches: watchesView, channels: channelsView, settings: settingsView};
+  const views = {watches: watchesView, channels: channelsView, icons: iconsView, settings: settingsView};
   root.replaceChildren(shell(h('div', {style: 'display:contents'}, (views[route] || watchesView)())));
 }
 async function refresh() {
@@ -330,9 +406,13 @@ async function start() {
   render();
   clearInterval(timer);
   timer = setInterval(async () => {   // keep status fresh, but never redraw while you are typing
-    try { await refresh(); if (!wDraft && !cDraft && route !== 'settings') render(); } catch (e) { /* login screen handles 401 */ }
+    try {
+      await refresh();
+      if (route === 'icons' && !iDraft) await loadIcons();
+      else if (!wDraft && !cDraft && !iDraft && route !== 'settings' && route !== 'icons') render();
+    } catch (e) { /* login screen handles 401 */ }
   }, 10000);
 }
-window.addEventListener('hashchange', () => { route = location.hash.replace('#/', '') || 'watches'; wDraft = cDraft = null; if (config) render(); });
+window.addEventListener('hashchange', () => { route = location.hash.replace('#/', '') || 'watches'; wDraft = cDraft = iDraft = null; icons = null; if (config) render(); });
 start().catch(() => showLogin());
 })();

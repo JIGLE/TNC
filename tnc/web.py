@@ -13,7 +13,7 @@ import secrets
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from tnc import watcher
+from tnc import icons, watcher
 
 MASK = "********"
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
@@ -186,7 +186,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy",
-                         "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+                         "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src https: http:; "
                          "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
         self.send_header("Cache-Control", "no-store")
         for k, v in (extra or {}).items():
@@ -237,6 +237,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, mask_config(cfg or watcher.starter_config()))
         if path == "/api/status":
             return self._json(200, self.server.status())
+        if path == "/api/icons":
+            if not icons.available():
+                return self._json(200, {"available": False, "path": icons.IX_PATH, "apps": []})
+            return self._json(200, {"available": True, "path": icons.IX_PATH, "apps": icons.list_apps()})
         self._json(404, {"error": "not found"})
 
     def _write(self, method):
@@ -278,6 +282,14 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._json(200, {"ok": False, "error": scrub(str(e), ch)})
             return self._json(200, {"ok": True})
+        if path == "/api/icons" and method == "PUT":
+            if not icons.available():
+                return self._json(400, {"error": "TrueNAS app storage is not mounted into this app (see the Icons page)"})
+            try:
+                changed = icons.set_wanted(str(body.get("name", "")), str(body.get("icon") or "").strip())
+            except (OSError, ValueError) as e:
+                return self._json(400, {"error": str(e)})
+            return self._json(200, {"ok": True, "changed": changed})
         if path == "/api/check-now" and method == "POST":
             srv.runner.wake.set()
             return self._json(200, {"ok": True})

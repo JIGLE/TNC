@@ -38,6 +38,17 @@ set it to public in the package's settings on GitHub, or add registry credential
 
 [`deploy/config.more-examples.json`](deploy/config.more-examples.json) shows the other channel and source types.
 
+## App icons (optional)
+TrueNAS shows a default icon for custom apps, and resets icons you add by hand. The **Icons** page sets an icon for any app and puts it back if TrueNAS removes it (for example after you delete and reinstall an app).
+
+It is off until you give Companion access to TrueNAS's app storage. Edit the app and add this line under `volumes:`:
+```yaml
+      - /mnt/.ix-apps:/ixapps
+```
+Then open **Icons**, pick an app, paste a link to an image and save. Reload the TrueNAS Apps page to see it.
+
+What it does: it adds one `icon:` line to each app's `metadata.yaml` and to the combined `/mnt/.ix-apps/metadata.yaml` that the Apps page reads, and re-checks once a minute. Before changing a file it saves a copy in `/data/icon-backups` (the last 10 per app). This is the only feature that edits TrueNAS's own files and it is not an official TrueNAS feature, so it may stop working after a TrueNAS upgrade. To undo everything, remove the volume line and click **Remove icon**, or copy a backup back.
+
 ## Safety nets
 - A source that fails 3 times in a row (`alert_after_failures`) sends an alert, then a "recovered" message. The watcher never goes silent.
 - If every channel on a watch is down during an update, it retries on the next check.
