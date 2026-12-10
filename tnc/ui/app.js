@@ -110,12 +110,12 @@ function shell(content) {
 // ---------------------------------------------------------------- watches
 function newWatch() {
   const only = Object.keys(config.channels);
-  return {orig: null, name: '', enabled: true, source: 'steam', value: '', channels: only.length === 1 ? only : [], message: '', manifest: '', news: '', error: ''};
+  return {orig: null, name: '', enabled: true, source: 'steam', value: '', channels: only.length === 1 ? only : [], message: '', manifest: '', news: '', restartApp: '', restartDelay: '15', error: ''};
 }
 function editWatch(w) {
   const f = schema.sources[w.source].field.key;
   return {orig: w.name, name: w.name, enabled: w.enabled !== false, source: w.source, value: String(w[f] ?? ''),
-          channels: [...(w.channels || [])], message: w.message || '', manifest: w.manifest_path || '', news: w.news_app_id || '', error: ''};
+          channels: [...(w.channels || [])], message: w.message || '', manifest: w.manifest_path || '', news: w.news_app_id || '', restartApp: w.restart_app || '', restartDelay: String(w.restart_delay_minutes ?? 15), error: ''};
 }
 function watchFromDraft(d) {
   const w = {name: d.name.trim(), source: d.source, enabled: d.enabled, channels: d.channels};
@@ -123,6 +123,7 @@ function watchFromDraft(d) {
   if (d.message.trim()) w.message = d.message;
   if (d.source === 'steam' && d.manifest.trim()) w.manifest_path = d.manifest.trim();
   if (d.source === 'steam' && d.news) w.news_app_id = d.news;
+  if (d.source === 'steam' && d.restartApp.trim()) { w.restart_app = d.restartApp.trim(); w.restart_delay_minutes = Number(d.restartDelay); }
   return w;
 }
 async function pushConfig(next) { await api('PUT', '/api/config', next); await refresh(); }
@@ -165,6 +166,13 @@ function watchEditor() {
       h('input', {type: 'text', value: d.manifest, placeholder: '/server/steamapps/appmanifest_4019830.acf', autocomplete: 'off',
         oninput: (e) => { d.manifest = e.target.value; }}),
       h('span', {class: 'muted'}, 'Mount the game server\u2019s folder read-only into this app, then point here. Updates then say which build is actually running.')),
+    d.source === 'steam' && h('div', {class: 'f'},
+      h('label', {class: 'f'}, 'Restart this TrueNAS app after an update (optional)',
+        h('input', {type: 'text', value: d.restartApp, placeholder: 'dragonwilds  (the app\u2019s name in TrueNAS)', autocomplete: 'off',
+          oninput: (e) => { d.restartApp = e.target.value; }}),
+        h('span', {class: 'muted'}, 'Needs the TrueNAS address and API key under Settings. Restarts once per build.')),
+      d.restartApp.trim() && h('label', {class: 'f'}, 'Wait this many minutes after the update first',
+        h('input', {type: 'number', min: 0, max: 1440, value: d.restartDelay, oninput: (e) => { d.restartDelay = e.target.value; }}))),
     h('div', {}, h('div', {class: 'f muted', style: 'font-weight:600;margin-bottom:6px'}, 'Notify through'),
       names.length
         ? h('div', {role: 'group', 'aria-label': 'Channels', class: 'seg'},
@@ -413,7 +421,9 @@ function iconsView() {
 
 // --------------------------------------------------------------- settings
 function settingsView() {
-  const d = {interval: config.interval_minutes, fails: config.alert_after_failures, first: !!config.notify_on_first_run, message: config.message || ''};
+  const d = {interval: config.interval_minutes, fails: config.alert_after_failures, first: !!config.notify_on_first_run, message: config.message || '',
+    tnUrl: (config.truenas || {}).url || '', tnKey: (config.truenas || {}).api_key || '', tnTls: !!(config.truenas || {}).verify_tls};
+  const tnResult = h('p', {class: 'muted', 'aria-live': 'polite'});
   const result = h('p', {class: 'good', 'aria-live': 'polite'}, note.settings || '');
   const err = h('p', {class: 'err', role: 'alert'});
   return [
@@ -422,6 +432,7 @@ function settingsView() {
       e.preventDefault();
       const next = structuredClone(config);
       Object.assign(next, {interval_minutes: Number(d.interval), alert_after_failures: Number(d.fails), notify_on_first_run: d.first, message: d.message});
+      if (d.tnUrl.trim() || d.tnKey) next.truenas = {url: d.tnUrl.trim(), api_key: d.tnKey, verify_tls: d.tnTls}; else delete next.truenas;
       try { await pushConfig(next); note.settings = 'Saved.'; err.textContent = ''; } catch (ex) { note.settings = ''; err.textContent = ex.message; }
       render();
     }},
@@ -429,6 +440,16 @@ function settingsView() {
       h('label', {class: 'f'}, 'Warn me after this many failed checks in a row', h('input', {type: 'number', min: 1, max: 100, value: String(d.fails), oninput: (e) => { d.fails = e.target.value; }})),
       h('label', {class: 'f'}, 'Default message (variables {app} {old} {new} {notes})', h('textarea', {rows: 3, value: d.message, placeholder: 'Leave empty for the default: "{app} has updated" plus patch-note summary', oninput: (e) => { d.message = e.target.value; }})),
       h('label', {class: 'check'}, h('input', {type: 'checkbox', checked: d.first, onchange: (e) => { d.first = e.target.checked; }}), 'Send a message when a new watch starts'),
+      h('h2', {}, 'TrueNAS (for automatic restarts)'),
+      h('p', {class: 'muted'}, 'Create a TrueNAS user that can only manage apps, then an API key for it. Save, then test.'),
+      h('label', {class: 'f'}, 'TrueNAS address', h('input', {type: 'text', value: d.tnUrl, placeholder: 'https://192.168.1.10', autocomplete: 'off', oninput: (e) => { d.tnUrl = e.target.value; }})),
+      h('label', {class: 'f'}, 'API key', h('input', {type: 'password', value: d.tnKey, autocomplete: 'new-password', oninput: (e) => { d.tnKey = e.target.value; }})),
+      h('label', {class: 'check'}, h('input', {type: 'checkbox', checked: d.tnTls, onchange: (e) => { d.tnTls = e.target.checked; }}), 'Check the TLS certificate (leave off for TrueNAS\u2019s self-signed one)'),
+      h('div', {class: 'btns'}, h('button', {class: 'btn', type: 'button', onclick: async () => {
+        tnResult.textContent = 'Testing\u2026';
+        try { const r = await api('POST', '/api/test-truenas', {}); tnResult.className = r.ok ? 'good' : 'err'; tnResult.textContent = r.ok ? r.message : r.error; }
+        catch (ex) { tnResult.className = 'err'; tnResult.textContent = ex.message; }
+      }}, 'Test saved connection')), tnResult,
       result, err,
       h('div', {class: 'btns'}, h('button', {class: 'btn primary', type: 'submit'}, 'Save'))),
   ];

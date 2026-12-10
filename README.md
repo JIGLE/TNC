@@ -58,6 +58,14 @@ Steam shows the newest build, not the one your server has installed. To compare 
 ```
 then on the Steam watch set **Running-build file** (`manifest_path`) to the server's Steam appmanifest, e.g. `/server/steamapps/appmanifest_4019830.acf`. Find it with `find /mnt/yourpool/apps/dragonwilds -name "appmanifest_*.acf"`. Update messages then end with `running build X (restart to update)`, and one more message says when the server is running the latest build. `{running}` places it in a custom message. If the file cannot be read, the part is left out.
 
+## Restart the game server automatically (optional)
+Companion can restart a TrueNAS app when its Steam build changes. The image downloads the new game build on start, so the restart is what applies the update.
+1. In TrueNAS, create a user that can only manage apps (Credentials > Local Users, role *Apps Write*), then an API key for that user (the user menu > API Keys).
+2. In Companion, **Settings > TrueNAS**: enter the TrueNAS address (for example `https://192.168.1.10`) and the API key, save, and click **Test saved connection**. (`TRUENAS_URL` and `TRUENAS_API_KEY` in the compose `environment` also work.)
+3. On the Steam watch, set **Restart this TrueNAS app** to the app's name in TrueNAS, and the wait in minutes (default 15).
+
+The update message then says it will restart, and Companion posts again when it does. Safety rules: it waits the delay after the update, restarts **once per build** (a failed restart is reported, never retried in a loop), and skips the restart if the running build (see above) already matches. It redeploys the app, so anyone connected is disconnected. If you set a running-build file, a final message confirms the server is on the new build.
+
 ## Safety nets
 - A source that fails 3 times in a row (`alert_after_failures`) sends an alert, then a "recovered" message. The watcher never goes silent.
 - If every channel on a watch is down during an update, it retries on the next check.
