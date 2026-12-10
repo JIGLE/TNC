@@ -67,6 +67,7 @@ def clean_notes(text, max_lines=2, max_len=140):
     """Turn a Steam news body (BBCode / light markup) into up to two short plain lines."""
     text = re.sub(r"\[img\].*?\[/img\]|\[previewyoutube[^\]]*\].*?\[/previewyoutube\]", " ", text, flags=re.S | re.I)
     text = re.sub(r"\[url=[^\]]*\](.*?)\[/url\]", r"\1", text, flags=re.S | re.I)
+    text = re.sub(r"\[/?(?:b|i|u|s|strike|spoiler|noparse|code)\]", "", text, flags=re.I)  # inline: no line break
     text = re.sub(r"\[/?[a-z0-9*]+(?:=[^\]]*)?\]", "\n", text, flags=re.I)
     text = re.sub(r"<[^>]+>", " ", text)
     text = re.sub(r"https?://\S+", "", text)
