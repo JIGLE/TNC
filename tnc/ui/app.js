@@ -374,14 +374,13 @@ function iconEditor() {
             oninput: (e) => { d.url = e.target.value; showPreview(); }})),
     isData(d.url) && h('div', {class: 'btns'}, h('button', {class: 'btn', type: 'button', onclick: () => { d.url = ''; render(); }}, 'Use a link instead')),
     prev,
-    !a.custom && h('p', {class: 'muted'}, 'This is a catalog app. TrueNAS resets its icon when it updates the app, and Companion puts yours back.'),
+    a.wanted && h('p', {class: 'muted'}, 'If TrueNAS resets this icon (for example when the app is updated or reinstalled), Companion puts it back within a minute.'),
     h('p', {class: 'good', 'aria-live': 'polite'}, d.result),
     h('p', {class: 'err', role: 'alert'}, d.error),
     h('div', {class: 'btns'},
       h('button', {class: 'btn primary', type: 'submit'}, 'Save'),
       h('button', {class: 'btn', type: 'button', onclick: () => { iDraft = null; render(); }}, 'Close'),
-      (a.wanted || a.custom && a.icon) && h('button', {class: 'btn danger', type: 'button', onclick: () => saveIcon(true)},
-        a.custom ? 'Remove icon' : 'Stop managing')));
+      a.wanted && h('button', {class: 'btn danger', type: 'button', onclick: () => saveIcon(true)}, 'Go back to the original icon')));
 }
 function iconsView() {
   const head = h('header', {class: 'head'}, h('div', {}, h('h1', {}, 'Icons'),
@@ -398,7 +397,7 @@ function iconsView() {
     return h('button', {class: 'row', 'aria-pressed': String(!!iDraft && iDraft.name === a.name),
       onclick: () => { iDraft = {name: a.name, url: a.wanted || a.icon || '', error: '', result: '', page: '', embed: true, found: null, finding: false}; render(); }},
       iconTile(a),
-      h('span', {class: 'grow'}, h('strong', {}, a.title), h('span', {class: 'muted'}, a.name + (a.custom ? ' · custom app' : ' · catalog app'))),
+      h('span', {class: 'grow'}, h('strong', {}, a.title), h('span', {class: 'muted'}, a.name)),
       h('span', {class: 'chip ' + cls}, text));
   });
   return [head, h('div', {class: 'cols'},
