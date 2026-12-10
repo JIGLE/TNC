@@ -12,12 +12,17 @@ before changing it, and puts the icon back whenever TrueNAS removes it.
 
 Standard library only, so the YAML is edited as text: one line, nothing else is touched.
 """
+import base64
+import binascii
 import json
 import os
 import re
 import shutil
 import threading
 import time
+import urllib.parse
+import urllib.request
+from html.parser import HTMLParser
 
 from tnc import watcher
 
@@ -26,6 +31,8 @@ URL_RE = re.compile(r"^https?://[^\s'\"<>\\]{1,2000}$")
 APP_RE = re.compile(r"^[a-z]([-a-z0-9]*[a-z0-9])?$")
 KEEP_BACKUPS = 10
 LOCK = threading.Lock()
+MAX_EMBED = 100 * 1024   # biggest image we put inside TrueNAS's metadata file
+DATA_RE = re.compile(r"^data:(image/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$")
 ABSENT = object()  # the file, or the app inside it, does not exist (different from "no icon")
 
 
@@ -48,6 +55,110 @@ def backup_dir():
 
 def available(ix=None):
     return os.path.isdir(os.path.join(ix or IX_PATH, "app_configs"))
+
+
+# ---------------------------------------------------------------- images
+def sniff(data):
+    """The image type of the bytes, or None. Never trusts a file name or a Content-Type."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data.startswith(b"\x00\x00\x01\x00"):
+        return "image/x-icon"
+    head = data[:1000].lstrip().lower()
+    if head.startswith((b"<svg", b"<?xml")) and b"<svg" in data[:1000].lower():
+        return "image/svg+xml"
+    return None
+
+
+def to_data_uri(data):
+    mime = sniff(data)
+    if not mime or len(data) > MAX_EMBED:
+        return None
+    return "data:%s;base64,%s" % (mime, base64.b64encode(data).decode())
+
+
+def valid_icon(value):
+    """An icon is a web address, or a small image embedded as a data: address."""
+    if not isinstance(value, str):
+        return False
+    if URL_RE.match(value):
+        return True
+    m = DATA_RE.match(value)
+    if not m or len(value) > MAX_EMBED * 4 // 3 + 64:
+        return False
+    try:
+        data = base64.b64decode(m.group(2), validate=True)
+    except (binascii.Error, ValueError):
+        return False
+    return sniff(data) is not None and len(data) <= MAX_EMBED
+
+
+# ----------------------------------------- finding an icon on an app's web page
+def fetch(url, limit, timeout=5):
+    """GET a page or image over http(s). Raises ValueError/OSError on any problem."""
+    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+        raise ValueError("only http and https addresses work")
+    req = urllib.request.Request(url, headers={"User-Agent": "TNC-Companion", "Accept": "*/*"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = r.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("too large")
+    return data
+
+
+class _Links(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.links = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "link":
+            self.links.append(dict(attrs))
+
+
+def find_page_icons(page_url, get=fetch, limit=6):
+    """Look for the icon an app's web page declares, plus /favicon.ico.
+
+    Returns {"candidates": [{"url", "mime", "bytes", "data"}], "error": str|None}. `data` is a
+    data: address when the image is small enough to embed, otherwise None.
+    """
+    found, error = [], None
+    try:
+        parser = _Links()
+        parser.feed(get(page_url, 512 * 1024).decode("utf-8", "replace"))
+        for link in parser.links:
+            rel = (link.get("rel") or "").lower().split()
+            href = (link.get("href") or "").strip()
+            if href and any(t in ("icon", "apple-touch-icon", "apple-touch-icon-precomposed", "mask-icon") for t in rel):
+                m = re.match(r"(\d+)x(\d+)", (link.get("sizes") or "").lower())
+                size = int(m.group(1)) * int(m.group(2)) if m else 0
+                touch = 1 if any(t.startswith("apple-touch-icon") for t in rel) else 0
+                found.append((-touch, -size, urllib.parse.urljoin(page_url, href)))
+    except (OSError, ValueError) as e:
+        error = "could not read the page: %s" % e
+    found.sort()
+    urls = [u for _, _, u in found]
+    root = urllib.parse.urlsplit(page_url)
+    urls.append("%s://%s/favicon.ico" % (root.scheme, root.netloc))
+    out, seen = [], set()
+    for u in urls:
+        if u in seen or len(out) >= limit:
+            continue
+        seen.add(u)
+        try:
+            data = get(u, 512 * 1024)
+        except (OSError, ValueError):
+            continue
+        mime = sniff(data)
+        if mime:
+            out.append({"url": u, "mime": mime, "bytes": len(data), "data": to_data_uri(data)})
+    return {"candidates": out, "error": error if not out else None}
 
 
 # -------------------------------------------------------- the one-line edit
@@ -196,8 +307,8 @@ def apply(name, url, ix=None):
     """Set (or remove) the icon in both files. Returns the files that changed."""
     if not APP_RE.match(name):
         raise ValueError("bad app name")
-    if url is not None and not URL_RE.match(url):
-        raise ValueError("the icon must be a web address starting with http:// or https://")
+    if url is not None and not valid_icon(url):
+        raise ValueError("the icon must be a web address starting with http:// or https://, or a small image (under 100 KB)")
     if not os.path.exists(per_app_path(name, ix)):
         raise ValueError("TrueNAS has no app called %r" % name)
     changed = []
@@ -221,7 +332,7 @@ def apply(name, url, ix=None):
 def load_wanted():
     data = watcher.load_json(wanted_path(), {})
     icons = data.get("icons") if isinstance(data, dict) else None
-    return {k: v for k, v in (icons or {}).items() if APP_RE.match(str(k)) and URL_RE.match(str(v))}
+    return {k: v for k, v in (icons or {}).items() if APP_RE.match(str(k)) and valid_icon(v)}
 
 
 def save_wanted(icons):
@@ -261,8 +372,6 @@ def set_wanted(name, url, ix=None):
         raise ValueError("bad app name")
     wanted = load_wanted()
     if url:
-        if not URL_RE.match(url):
-            raise ValueError("the icon must be a web address starting with http:// or https://")
         changed = apply(name, url, ix)
         wanted[name] = url
     else:

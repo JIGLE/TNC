@@ -321,21 +321,58 @@ async function saveIcon(clear) {
   } catch (e) { d.error = e.message; d.result = ''; }
   render();
 }
+async function findIcons() {
+  const d = iDraft;
+  d.finding = true; d.error = ''; d.found = null; render();
+  try { d.found = await api('POST', '/api/icons/find', {url: d.page.trim()}); }
+  catch (e) { d.error = e.message; }
+  d.finding = false;
+  render();
+}
+function pick(c) {
+  const d = iDraft;
+  d.url = d.embed && c.data ? c.data : c.url;
+  d.result = d.embed && !c.data ? 'That image is too big to embed, so the link is used instead.' : '';
+  render();
+}
+const isData = (v) => v.startsWith('data:');
+function finder() {
+  const d = iDraft;
+  return h('div', {class: 'finder'},
+    h('label', {class: 'f'}, 'Find it on the app’s web page',
+      h('input', {type: 'text', value: d.page, placeholder: 'http://192.168.1.10:8096  (the address you open the app at)', autocomplete: 'off',
+        oninput: (e) => { d.page = e.target.value; }, onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); findIcons(); } }})),
+    h('div', {class: 'btns'},
+      h('button', {class: 'btn', type: 'button', disabled: d.finding, onclick: findIcons}, d.finding ? 'Looking…' : 'Find icon'),
+      h('label', {class: 'check'}, h('input', {type: 'checkbox', checked: d.embed, onchange: (e) => { d.embed = e.target.checked; }}),
+        'Embed the image in TrueNAS (still works when the app is stopped)')),
+    d.found && (d.found.candidates.length
+      ? h('div', {class: 'seg', role: 'group', 'aria-label': 'Icons found'}, d.found.candidates.map(c =>
+          h('button', {type: 'button', class: 'pill cand', 'aria-pressed': String(d.url === c.data || d.url === c.url), onclick: () => pick(c),
+              title: c.url},
+            h('img', {class: 'ico', src: c.data || c.url, alt: '', referrerpolicy: 'no-referrer'}),
+            h('span', {}, c.mime.replace('image/', '') + ' · ' + Math.max(1, Math.round(c.bytes / 1024)) + ' KB'))))
+      : h('p', {class: 'muted'}, d.found.error || 'No icon found on that page. Check the address, or paste an image link below.')));
+}
 function iconEditor() {
   const d = iDraft, a = icons.apps.find(x => x.name === d.name) || {};
   const img = h('img', {class: 'ico big', alt: 'Preview', referrerpolicy: 'no-referrer'});
   const prev = h('div', {class: 'preview'}, img, h('span', {class: 'muted'}, 'Preview. If it stays empty, the link is not an image.'));
   const showPreview = () => {   // updated in place, so typing is never interrupted by a redraw
-    const ok = /^https?:\/\/\S+$/.test(d.url.trim());
+    const ok = isData(d.url) || /^https?:\/\/\S+$/.test(d.url.trim());
     prev.style.cssText = ok ? '' : 'display:none';
     if (ok) img.src = d.url.trim();
   };
   showPreview();
   return h('form', {class: 'card editor', onsubmit: (e) => { e.preventDefault(); saveIcon(false); }},
     h('h2', {}, 'Icon for ' + (a.title || d.name)),
-    h('label', {class: 'f'}, 'Image address (a link to a PNG, SVG or WebP)',
-      h('input', {type: 'text', value: d.url, required: true, placeholder: 'https://…/icon.png', autocomplete: 'off',
-        oninput: (e) => { d.url = e.target.value; showPreview(); }})),
+    finder(),
+    h('label', {class: 'f'}, 'Or an image link (PNG, SVG, WebP)',
+      isData(d.url)
+        ? h('input', {type: 'text', value: 'Embedded image, ' + Math.max(1, Math.round(d.url.length * 3 / 4 / 1024)) + ' KB', disabled: true})
+        : h('input', {type: 'text', value: d.url, required: true, placeholder: 'https://…/icon.png', autocomplete: 'off',
+            oninput: (e) => { d.url = e.target.value; showPreview(); }})),
+    isData(d.url) && h('div', {class: 'btns'}, h('button', {class: 'btn', type: 'button', onclick: () => { d.url = ''; render(); }}, 'Use a link instead')),
     prev,
     !a.custom && h('p', {class: 'muted'}, 'This is a catalog app. TrueNAS resets its icon when it updates the app, and Companion puts yours back.'),
     h('p', {class: 'good', 'aria-live': 'polite'}, d.result),
@@ -359,7 +396,7 @@ function iconsView() {
   const rows = icons.apps.map(a => {
     const [text, cls] = iconChip(a);
     return h('button', {class: 'row', 'aria-pressed': String(!!iDraft && iDraft.name === a.name),
-      onclick: () => { iDraft = {name: a.name, url: a.wanted || a.icon || '', error: '', result: ''}; render(); }},
+      onclick: () => { iDraft = {name: a.name, url: a.wanted || a.icon || '', error: '', result: '', page: '', embed: true, found: null, finding: false}; render(); }},
       iconTile(a),
       h('span', {class: 'grow'}, h('strong', {}, a.title), h('span', {class: 'muted'}, a.name + (a.custom ? ' · custom app' : ' · catalog app'))),
       h('span', {class: 'chip ' + cls}, text));

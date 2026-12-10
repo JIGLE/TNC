@@ -186,7 +186,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy",
-                         "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src https: http:; "
+                         "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src https: http: data:; "
                          "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
         self.send_header("Cache-Control", "no-store")
         for k, v in (extra or {}).items():
@@ -282,6 +282,11 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._json(200, {"ok": False, "error": scrub(str(e), ch)})
             return self._json(200, {"ok": True})
+        if path == "/api/icons/find" and method == "POST":
+            page = str(body.get("url") or "").strip()
+            if not icons.URL_RE.match(page):
+                return self._json(400, {"error": "enter the address you open the app at, starting with http:// or https://"})
+            return self._json(200, icons.find_page_icons(page))
         if path == "/api/icons" and method == "PUT":
             if not icons.available():
                 return self._json(400, {"error": "TrueNAS app storage is not mounted into this app (see the Icons page)"})
